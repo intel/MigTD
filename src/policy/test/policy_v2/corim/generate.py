@@ -151,8 +151,10 @@ def generate(policy_path, mapping_path):
         (output / filename).write_bytes(crl.public_bytes(serialization.Encoding.PEM))
 
     environment = {0: {1: "Intel", 2: "TDX"}, 1: cbor2.CBORTag(560, b"migration-td")}
+    cvm_environment = {0: {1: "Intel", 2: "TDX"}}
     references = []
     series = []
+    conditional = []
     for entry in mapping["svnMappings"]:
         measurements = entry["tdMeasurements"]
         digest = bytes.fromhex(measurements["servtdInfoHash"])
@@ -169,11 +171,37 @@ def generate(policy_path, mapping_path):
         addition = {1: {1: cbor2.CBORTag(552, entry["isvsvn"])}}
         references.append([environment, [measurement]])
         series.append([[environment, []], [[[measurement], [addition]]]])
+        for phase in ("init", "curr"):
+            cvm_mval = {2: [[7, digest]]}
+            if attr:
+                cvm_mval[4] = cbor2.CBORTag(560, attr.to_bytes(8, "little"))
+            selection = {0: f"tdx_{phase}_server_td_hash", 1: cvm_mval}
+            endorsement = {
+                0: f"tdx_{phase}_server_td_svn",
+                1: {1: cbor2.CBORTag(552, entry["isvsvn"])},
+            }
+            conditional.append([
+                [[cvm_environment, [selection]]],
+                [[cvm_environment, [endorsement]]],
+            ])
     comid = {1: {0: "migtd-emulation"}, 4: {0: references, 8: series}}
     payload = cbor2.dumps(cbor2.CBORTag(
         501, {0: "migtd-emulation", 1: [cbor2.CBORTag(506, cbor2.dumps(comid))]},
     ))
     (output / "tcb_mapping.corim").write_bytes(signed_corim(payload, leaf, issuer, root, leaf_key))
+    cvm_comid = {1: {0: "cvm-emulation"}, 4: {10: conditional}}
+    shared_payload = cbor2.dumps(cbor2.CBORTag(
+        501, {
+            0: "migtd-emulation",
+            1: [
+                cbor2.CBORTag(506, cbor2.dumps(comid)),
+                cbor2.CBORTag(506, cbor2.dumps(cvm_comid)),
+            ],
+        },
+    ))
+    (output / "tcb_mapping_shared.corim").write_bytes(
+        signed_corim(shared_payload, leaf, issuer, root, leaf_key)
+    )
     other_subject = x509.Name([
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Other Organization"),
         x509.NameAttribute(NameOID.COMMON_NAME, "MigTD CoRIM Emulation Signer"),

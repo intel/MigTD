@@ -137,6 +137,39 @@ enrolls the file.
   triple and the selection. Absent means 0. Only bits 33, 35, 36 and 37 are accepted;
   masked raw values (`#6.563`) are rejected.
 
+**Sharing the signed document with CVM attestation**
+
+One CoRIM may contain two separate CoMIDs under the same `COSE_Sign1` signature:
+
+- The MigTD CoMID uses the existing instance-qualified reference/CES format
+  above, with unnamed measurements mapping `(hash, SERVTD_ATTR)` to SVN.
+- The CVM CoMID retains named conditional endorsements in the generic
+  `{vendor "Intel", model "TDX"}` environment, without an instance:
+  `tdx_init_server_td_hash` to `tdx_init_server_td_svn` and
+  `tdx_curr_server_td_hash` to `tdx_curr_server_td_svn`.
+  Each release contributes one rule for each evidence role.
+
+MigTD consumes only its reference/CES mappings. It does not interpret the CVM
+rules, require matching initial/current catalogs, or merge their values into
+its cache. CoMID tag IDs are descriptive; the existing triple type and
+`migration-td` environment select the MigTD mapping. A named-only CoRIM
+therefore supplies no MigTD lookup entries.
+
+The producer generates both CoMIDs from the same release list and signs the
+complete document once. This preserves the CVM consumer's existing named-key
+matching and requires no attestation-service implementation changes. The
+unnamed MigTD measurements do not match its named evidence claims.
+
+Both consumers still authenticate the complete signed payload. MigTD retains
+safe structural decoding and the checks on its own mapping; it does not add
+CVM-specific semantic validation. A lookup miss has no fallback to the CVM
+CoMID or JSON.
+
+Backward compatibility with older MigTD-only documents is not a requirement.
+Such documents may still be accepted through the same mapping path; do not
+add compatibility-specific code or explicit format-rejection checks merely
+to distinguish the older packaging.
+
 **Rules**
 
 - The `x5chain` must resolve to the RTMR[1] signer anchor (root certificate, leaf

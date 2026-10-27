@@ -40,6 +40,13 @@ modify the existing signer-anchor golden-vector certificates elsewhere.
 Normal tests and CI use the checked-in artifacts and do not require these
 Python packages.
 
+`tcb_mapping_shared.corim` adds a separate CVM-attestation CoMID to the same
+MigTD mapping, signed by the same test authority. The additional CoMID contains
+the named initial/current hash-to-SVN pairs. Both representations are generated
+from the same input release list. Firmware tests consume only the MigTD
+reference/CES mappings; emulation exchanges the shared document with a peer
+using an existing single-CoMID document.
+
 Prepare a runtime policy using current platform collateral:
 
 ```sh

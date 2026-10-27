@@ -30,6 +30,12 @@
 //! Identity can then supply `tcb_date` / `tcb_status` for that SVN. A CoRIM
 //! lookup miss never falls back to the JSON TCB mapping.
 //!
+//! The same signed CoRIM may contain a separate CoMID with named initial/current
+//! conditional endorsements for CVM attestation. MigTD does not use those
+//! endorsements or compare their phase catalogs: only the instance-qualified
+//! reference/CES mapping above populates its lookup cache. The entire signed
+//! document remains authenticated and structurally validated.
+//!
 //! # `no_std`
 //!
 //! Built `#![no_std]` in MigTD; decode uses
@@ -426,14 +432,15 @@ pub(super) mod test {
     use corim::{
         builder::{ComidBuilder, CorimBuilder},
         types::{
-            common::{InstanceIdChoice, TagIdChoice},
+            common::{InstanceIdChoice, MeasuredElement, TagIdChoice},
             corim::CorimId,
             environment::{ClassMap, EnvironmentMap},
             measurement::{Digest, MeasurementValuesMap},
             signed::SignedCorimBuilder,
             triples::{
-                CesCondition, ConditionalEndorsementSeriesTriple, ConditionalSeriesRecord,
-                ReferenceTriple,
+                CesCondition, ConditionalEndorsementSeriesTriple, ConditionalEndorsementTriple,
+                ConditionalSeriesRecord, EndorsedTriple, ReferenceTriple,
+                StatefulEnvironmentRecord,
             },
         },
     };
@@ -455,12 +462,21 @@ pub(super) mod test {
             crate::v2::compute_signer_anchor_from_chain_pem(chain).unwrap(),
             *EMULATION_ANCHOR
         );
-        let corim = ServtdCorim::decode_signed(EMULATION_COSE, 0, EMULATION_ANCHOR).unwrap();
-        corim
-            .verify_signer_chain_not_revoked(EMULATION_CRL)
-            .unwrap();
         let hash = crate::v2::hex_string_to_bytes(EMULATION_HASH).unwrap();
-        assert_eq!(corim.lookup_by_tdinfo_hash(&hash).unwrap().isvsvn, 1);
+        for (cose, count) in [
+            (EMULATION_COSE, 1),
+            (
+                include_bytes!("../../test/policy_v2/corim/tcb_mapping_shared.corim").as_slice(),
+                2,
+            ),
+        ] {
+            let corim = ServtdCorim::decode_signed(cose, 0, EMULATION_ANCHOR).unwrap();
+            corim
+                .verify_signer_chain_not_revoked(EMULATION_CRL)
+                .unwrap();
+            assert_eq!(corim.comid_count(), count);
+            assert_eq!(corim.lookup_by_tdinfo_hash(&hash).unwrap().isvsvn, 1);
+        }
     }
 
     fn verify_fixture_signature(cose: &[u8]) -> crypto::VerifiedCoseSigner {
@@ -753,12 +769,16 @@ pub(super) mod test {
 
     /// Like [`build_tcb_mapping`] for `(hash, servtd_attr, svn)` entries.
     pub(crate) fn build_tcb_mapping_attr(entries: &[(Vec<u8>, u64, u16)]) -> Vec<u8> {
+        build_corim(vec![tcb_mapping_comid(entries)])
+    }
+
+    fn tcb_mapping_comid(entries: &[(Vec<u8>, u64, u16)]) -> ComidTag {
         let mut comid = ComidBuilder::new(TagIdChoice::Text("migtd-tcb-mapping".into()));
         for (hash, attr, svn) in entries {
             comid = comid.add_reference_triple(ref_triple_attr(hash, *attr));
             comid = comid.add_conditional_endorsement_series(ces_triple_attr(hash, *attr, *svn));
         }
-        build_corim(vec![comid.build().expect("build tcb-mapping comid")])
+        comid.build().expect("build tcb-mapping comid")
     }
 
     fn build_corim(comids: Vec<ComidTag>) -> Vec<u8> {
@@ -771,6 +791,109 @@ pub(super) mod test {
 
     fn hash(byte: u8) -> Vec<u8> {
         vec![byte; 48]
+    }
+
+    fn cvm_mapping_comid(entries: &[(bool, Vec<u8>, u16)]) -> ComidTag {
+        let environment = EnvironmentMap {
+            class: Some(class()),
+            instance: None,
+            group: None,
+        };
+        let mut comid = ComidBuilder::new(TagIdChoice::Text("cvm-tcb-mapping".into()));
+        for (initial, hash, svn) in entries {
+            let (hash_key, svn_key) = if *initial {
+                ("tdx_init_server_td_hash", "tdx_init_server_td_svn")
+            } else {
+                ("tdx_curr_server_td_hash", "tdx_curr_server_td_svn")
+            };
+            comid = comid.add_conditional_endorsement(ConditionalEndorsementTriple(
+                vec![StatefulEnvironmentRecord(
+                    environment.clone(),
+                    vec![MeasurementMap {
+                        mkey: Some(MeasuredElement::Text(hash_key.into())),
+                        mval: MeasurementValuesMap {
+                            digests: Some(vec![Digest::new(7, hash.clone())]),
+                            ..MeasurementValuesMap::new()
+                        },
+                        authorized_by: None,
+                    }],
+                )],
+                vec![EndorsedTriple::new(
+                    environment.clone(),
+                    vec![MeasurementMap {
+                        mkey: Some(MeasuredElement::Text(svn_key.into())),
+                        mval: MeasurementValuesMap {
+                            svn: Some(SvnChoice::ExactValue(u64::from(*svn))),
+                            ..MeasurementValuesMap::new()
+                        },
+                        authorized_by: None,
+                    }],
+                )],
+            ));
+        }
+        comid.build().unwrap()
+    }
+
+    #[test]
+    fn shared_corim_uses_only_the_migtd_mapping() {
+        let migtd = tcb_mapping_comid(&[(hash(0xAA), MASK_A, 5), (hash(0xBB), 0, 7)]);
+        for entries in [
+            vec![
+                (true, hash(0xAA), 5),
+                (false, hash(0xAA), 5),
+                (true, hash(0xBB), 7),
+                (false, hash(0xBB), 7),
+            ],
+            // CVM-only entries and differing phase catalogs cannot change MigTD authority.
+            vec![
+                (true, hash(0xAA), 9),
+                (false, hash(0xAA), 10),
+                (true, hash(0xCC), 12),
+            ],
+            vec![(false, hash(0xAA), 9)],
+        ] {
+            let cvm = cvm_mapping_comid(&entries);
+            for comids in [
+                vec![migtd.clone(), cvm.clone()],
+                vec![cvm.clone(), migtd.clone()],
+            ] {
+                let provider = ServtdCorim::decode(&build_corim(comids), 0).unwrap();
+                assert_eq!(provider.comid_count(), 2);
+                let lookup = provider
+                    .lookup_by_servtd_info_hash(&hash(0xAA), MASK_A)
+                    .unwrap();
+                assert_eq!((lookup.isvsvn, lookup.servtd_attr), (5, MASK_A));
+                assert!(provider.lookup_by_tdinfo_hash(&hash(0xAA)).is_none());
+                assert_eq!(
+                    provider.lookup_by_tdinfo_hash(&hash(0xBB)).unwrap().isvsvn,
+                    7
+                );
+                assert!(provider.lookup_by_tdinfo_hash(&hash(0xCC)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn cvm_only_corim_does_not_supply_migtd_mappings() {
+        let cvm = cvm_mapping_comid(&[(true, hash(0xAA), 5), (false, hash(0xAA), 5)]);
+        let provider = ServtdCorim::decode(&build_corim(vec![cvm]), 0).unwrap();
+        assert!(provider.lookup_by_tdinfo_hash(&hash(0xAA)).is_none());
+    }
+
+    #[test]
+    fn cvm_comid_cannot_repair_invalid_migtd_mapping() {
+        let cvm = cvm_mapping_comid(&[(true, hash(0xAA), 5), (false, hash(0xAA), 5)]);
+        let missing_reference = ComidBuilder::new(TagIdChoice::Text("migtd".into()))
+            .add_conditional_endorsement_series(ces_triple(&hash(0xAA), 5))
+            .build()
+            .unwrap();
+        let conflicting = tcb_mapping_comid(&[(hash(0xAA), 0, 5), (hash(0xAA), 0, 7)]);
+        for migtd in [missing_reference, conflicting] {
+            assert!(matches!(
+                ServtdCorim::decode(&build_corim(vec![migtd, cvm.clone()]), 0),
+                Err(PolicyError::InvalidServtdTcbMapping)
+            ));
+        }
     }
 
     #[test]

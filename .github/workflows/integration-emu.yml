@@ -92,18 +92,18 @@ jobs:
             test-command: "./migtdemu.sh --policy-v2 --policy-file ./config/AzCVMEmu/policy_v2_signed.json --policy-issuer-chain-file ./config/AzCVMEmu/policy_issuer_chain.pem --servtd-tcb-mapping-file ./config/AzCVMEmu/tcb_mapping_signed.json --mock-report --features spdm_attestation --both --no-sudo --log-level info"
             artifact-name: "spdm-policy-v2-test-logs"
 
-          - test-name: "CoRIM with Direct Signer Anchor and Certificate Rotation"
+          - test-name: "Shared CoRIM with Direct Signer Anchor and Certificate Rotation"
             test-type: "policy-v2-corim"
             install-jq: 'true'
             timeout-seconds: 900
-            test-command: "./migtdemu.sh --policy-v2 --policy-file ./target/emu-corim-policy.json --signer-anchor-file ./src/policy/test/policy_v2/corim/signer_anchor.bin --src-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping.corim --dst-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_san_mismatch.corim --mock-report --both --no-sudo --log-level info"
+            test-command: "./migtdemu.sh --policy-v2 --policy-file ./target/emu-corim-policy.json --signer-anchor-file ./src/policy/test/policy_v2/corim/signer_anchor.bin --src-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_shared.corim --dst-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_san_mismatch.corim --mock-report --both --no-sudo --log-level info"
             artifact-name: "policy-v2-corim-test-logs"
 
-          - test-name: "SPDM CoRIM with Optional JSON Identity"
+          - test-name: "SPDM Shared CoRIM with Optional JSON Identity"
             test-type: "spdm-policy-v2-corim-identity"
             install-jq: 'true'
             timeout-seconds: 900
-            test-command: "./migtdemu.sh --policy-v2 --policy-file ./target/emu-corim-policy.json --signer-anchor-file ./src/policy/test/policy_v2/corim/signer_anchor.bin --src-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping.corim --dst-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_no_san.corim --mock-report --features spdm_attestation --both --no-sudo --log-level info"
+            test-command: "./migtdemu.sh --policy-v2 --policy-file ./target/emu-corim-policy.json --signer-anchor-file ./src/policy/test/policy_v2/corim/signer_anchor.bin --src-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_shared.corim --dst-servtd-corim-file ./src/policy/test/policy_v2/corim/tcb_mapping_no_san.corim --mock-report --features spdm_attestation --both --no-sudo --log-level info"
             artifact-name: "spdm-policy-v2-corim-identity-test-logs"
 
           - test-name: "Policy v2 SPDM Rebind (Skip RA)"
