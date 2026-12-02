@@ -1363,8 +1363,10 @@ mod test {
         .unwrap();
         let reference = PolicyEvaluationInfo::default();
 
-        let mut value = PolicyEvaluationInfo::default();
-        value.servtd_crl_num = Some(4097);
+        let mut value = PolicyEvaluationInfo {
+            servtd_crl_num: Some(4097),
+            ..Default::default()
+        };
         assert!(policy.evaluate(&value, &reference).is_ok());
         value.servtd_crl_num = Some(5000);
         assert!(policy.evaluate(&value, &reference).is_ok());
