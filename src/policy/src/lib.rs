@@ -25,8 +25,8 @@ use cc_measurement::CcEventHeader;
 use core::ops::Range;
 
 /// Size of the full supplemental data returned by quote verification.
-/// Matches C struct `servtd_tdx_quote_suppl_data` (822 bytes, packed).
-pub const REPORT_DATA_SIZE: usize = 822;
+/// Matches C struct `servtd_tdx_quote_suppl_data` (1014 bytes, packed).
+pub const REPORT_DATA_SIZE: usize = 1014;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -107,10 +107,18 @@ impl<'a> Report<'a> {
     pub const R_QE_ISV_PRO_ID: Range<usize> = 730..732;
     pub const R_QE_ISV_SVN: Range<usize> = 732..734;
     pub const R_TCB_DATE: Range<usize> = 734..742;
-    pub const R_TCB_STATUS: Range<usize> = 742..774;
+    pub const R_PLATFORM_TCB_STATUS: Range<usize> = 742..774;
     pub const R_PLATFORM_TCB_DATE: Range<usize> = 774..782;
-    pub const R_QE_TCB_DATE: Range<usize> = 782..790;
-    pub const R_QE_TCB_STATUS: Range<usize> = 790..822;
+    pub const R_ATTESTATION_MODULE_TCB_DATE: Range<usize> = 782..790;
+    pub const R_ATTESTATION_MODULE_TCB_STATUS: Range<usize> = 790..822;
+    pub const R_TDX_MODULE_TCB_DATE: Range<usize> = 822..830;
+    pub const R_TDX_MODULE_TCB_STATUS: Range<usize> = 830..870;
+    pub const R_PLATFORM_TCB_DATE2: Range<usize> = 870..878;
+    pub const R_PLATFORM_TCB_STATUS2: Range<usize> = 878..918;
+    pub const R_TDX_MODULE_TCB_DATE2: Range<usize> = 918..926;
+    pub const R_TDX_MODULE_TCB_STATUS2: Range<usize> = 926..966;
+    pub const R_TCB_DATE2: Range<usize> = 966..974;
+    pub const R_TCB_STATUS: Range<usize> = 974..1014;
 
     fn setup_migtd_info(
         report: &'a [u8],
@@ -219,5 +227,74 @@ impl From<&str> for EventName {
             "Digest.MigTdPolicyData" => Self::MigTdPolicyData,
             _ => Self::Unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod suppl_data_layout_test {
+    use super::*;
+
+    // Offsets and sizes of `servtd_tdx_quote_suppl_data` (DCAP 1.28, packed).
+    #[test]
+    fn suppl_data_tcb_fields_match_abi() {
+        let fields: [(&str, Range<usize>, usize, usize); 13] = [
+            ("tcb_date", Report::R_TCB_DATE, 734, 8),
+            (
+                "platform_tcb_status",
+                Report::R_PLATFORM_TCB_STATUS,
+                742,
+                32,
+            ),
+            ("platform_tcb_date", Report::R_PLATFORM_TCB_DATE, 774, 8),
+            (
+                "attestation_module_tcb_date",
+                Report::R_ATTESTATION_MODULE_TCB_DATE,
+                782,
+                8,
+            ),
+            (
+                "attestation_module_tcb_status",
+                Report::R_ATTESTATION_MODULE_TCB_STATUS,
+                790,
+                32,
+            ),
+            ("tdx_module_tcb_date", Report::R_TDX_MODULE_TCB_DATE, 822, 8),
+            (
+                "tdx_module_tcb_status",
+                Report::R_TDX_MODULE_TCB_STATUS,
+                830,
+                40,
+            ),
+            ("platform_tcb_date2", Report::R_PLATFORM_TCB_DATE2, 870, 8),
+            (
+                "platform_tcb_status2",
+                Report::R_PLATFORM_TCB_STATUS2,
+                878,
+                40,
+            ),
+            (
+                "tdx_module_tcb_date2",
+                Report::R_TDX_MODULE_TCB_DATE2,
+                918,
+                8,
+            ),
+            (
+                "tdx_module_tcb_status2",
+                Report::R_TDX_MODULE_TCB_STATUS2,
+                926,
+                40,
+            ),
+            ("tcb_date2", Report::R_TCB_DATE2, 966, 8),
+            ("tcb_status", Report::R_TCB_STATUS, 974, 40),
+        ];
+
+        let mut next = Report::R_QE_ISV_SVN.end;
+        for (name, range, offset, size) in fields {
+            assert_eq!((range.start, range.len()), (offset, size), "{name}");
+            assert_eq!(range.start, next, "{name} is not contiguous");
+            next = range.end;
+        }
+        assert_eq!(next, REPORT_DATA_SIZE);
+        assert_eq!(REPORT_DATA_SIZE, 1014);
     }
 }

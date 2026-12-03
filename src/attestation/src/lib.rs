@@ -37,7 +37,7 @@ mod mock_quote;
 
 pub use attest::*;
 
-/// Supplemental data produced by quote verification, total serialized size is 822 bytes.
+/// Supplemental data produced by quote verification, total serialized size is 1014 bytes.
 /// Matches C struct `servtd_tdx_quote_suppl_data` (packed).
 /// The layout of the data:
 ///
@@ -72,13 +72,27 @@ pub use attest::*;
 ///     pub qe_mrsigner: [u8; 32],                   // 698..730
 ///     pub qe_isv_prod_id: [u8; 2],                 // 730..732
 ///     pub qe_isv_svn: [u8; 2],                     // 732..734
-///     pub tcb_date: u64,                           // 734..742  effective = min(platform, qe)
-///     pub tcb_status: [u8; 32],                    // 742..774
+///     pub tcb_date: u64,                           // 734..742  min(platform, attestation module, TDX module)
+///     pub platform_tcb_status: [u8; 32],           // 742..774  platform only (1)
 ///     pub platform_tcb_date: u64,                  // 774..782
-///     pub qe_tcb_date: u64,                        // 782..790
-///     pub qe_tcb_status: [u8; 32],                 // 790..822
+///     pub attestation_module_tcb_date: u64,        // 782..790
+///     pub attestation_module_tcb_status: [u8; 32], // 790..822
+///     pub tdx_module_tcb_date: u64,                // 822..830
+///     pub tdx_module_tcb_status: [u8; 40],         // 830..870
+///     pub platform_tcb_date2: u64,                 // 870..878  on TEE_TCB_SVN2
+///     pub platform_tcb_status2: [u8; 40],          // 878..918  on TEE_TCB_SVN2, platform only
+///     pub tdx_module_tcb_date2: u64,               // 918..926  on TEE_TCB_SVN2
+///     pub tdx_module_tcb_status2: [u8; 40],        // 926..966  on TEE_TCB_SVN2
+///     pub tcb_date2: u64,                          // 966..974  as tcb_date, on TEE_TCB_SVN2
+///     pub tcb_status: [u8; 40],                    // 974..1014 combined verification result
 /// }
-pub const TD_VERIFIED_REPORT_SIZE: usize = 822;
+///
+/// Dates are seconds since the Unix epoch, statuses are NUL-terminated TCB
+/// status names. A quote without TEE_TCB_SVN2 reports each `*2` field equal to
+/// its TEE_TCB_SVN counterpart.
+/// (1) ConfigurationAndSWHardeningNeeded does not fit in 32 bytes; the library
+/// writes ERR_StatusNameTooLong instead.
+pub const TD_VERIFIED_REPORT_SIZE: usize = 1014;
 
 #[derive(Debug)]
 pub enum Error {

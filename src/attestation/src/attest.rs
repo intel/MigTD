@@ -27,6 +27,7 @@ compile_error!(
 
 pub const TD_QUOTE_SIZE: usize = 0x2000;
 const TD_REPORT_VERIFY_SIZE: usize = 1024;
+const _: () = assert!(TD_VERIFIED_REPORT_SIZE <= TD_REPORT_VERIFY_SIZE);
 // Private heap for the C verifier (servtd_attest). Bumped from 0x80000
 // (512 KiB) to 0x200000 (2 MiB) because the arena's high-water mark grows
 // monotonically across calls in the same MigTD process:

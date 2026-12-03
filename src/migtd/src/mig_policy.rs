@@ -730,9 +730,10 @@ mod v2 {
         collaterals: &Collaterals,
         servtd_attr: u64,
     ) -> Result<PolicyEvaluationInfo, PolicyError> {
-        let (tcb_date, tcb_status) = get_tcb_date_and_status_from_suppl_data(suppl_data)?;
         let collateral = get_collateral_with_fmspc(&fmspc, collaterals)?;
         let tcb_evaluation_number = get_tcb_evaluation_number_from_collateral(&collateral)?;
+        let attestation_module_tcb_evaluation_number =
+            get_qe_identity_evaluation_number_from_collateral(&collateral)?;
         let report_value = Report::new(suppl_data)?;
 
         let migtd = policy
@@ -746,11 +747,11 @@ mod v2 {
         let root_ca_crl_num = get_crl_number(collaterals.root_ca_crl.as_bytes())
             .map_err(|_| PolicyError::InvalidCollateral)?;
 
-        Ok(PolicyEvaluationInfo {
-            tee_tcb_svn: None,
-            tcb_date: Some(tcb_date.to_string()),
-            tcb_status: Some(tcb_status.as_str().to_string()),
+        let mut info = PolicyEvaluationInfo {
             tcb_evaluation_number: Some(tcb_evaluation_number),
+            attestation_module_tcb_evaluation_number: Some(
+                attestation_module_tcb_evaluation_number,
+            ),
             fmspc: Some(fmspc),
             migtd_isvsvn: Some(migtd.isvsvn),
             migtd_tcb_status: migtd.tcb_status,
@@ -758,7 +759,10 @@ mod v2 {
             pck_crl_num: Some(pck_crl_num),
             root_ca_crl_num: Some(root_ca_crl_num),
             servtd_crl_num: Some(servtd_crl_num_from_policy(policy)?),
-        })
+            ..Default::default()
+        };
+        set_tcb_from_suppl_data(suppl_data, &mut info)?;
+        Ok(info)
     }
 
     fn setup_evaluation_data_with_tdreport(
@@ -779,33 +783,67 @@ mod v2 {
 
         Ok(PolicyEvaluationInfo {
             tee_tcb_svn: Some(tdreport.tee_tcb_info.tee_tcb_svn),
-            tcb_date: None,
-            tcb_status: None,
-            tcb_evaluation_number: None,
-            fmspc: None,
             migtd_isvsvn: Some(migtd.isvsvn),
             migtd_tcb_status: migtd.tcb_status,
             migtd_tcb_date: migtd.tcb_date,
-            pck_crl_num: None,
-            root_ca_crl_num: None,
             servtd_crl_num: Some(servtd_crl_num_from_policy(policy)?),
+            ..Default::default()
         })
     }
 
-    fn get_tcb_date_and_status_from_suppl_data(
+    fn set_tcb_from_suppl_data(
         suppl_data: &[u8],
-    ) -> Result<(String, String), PolicyError> {
+        info: &mut PolicyEvaluationInfo,
+    ) -> Result<(), PolicyError> {
         if suppl_data.len() < REPORT_DATA_SIZE {
             return Err(PolicyError::InvalidParameter);
         }
 
-        let tcb_date_bytes = &suppl_data[Report::R_TCB_DATE];
-        let tcb_status_bytes = &suppl_data[Report::R_TCB_STATUS];
+        let date = |range: core::ops::Range<usize>| {
+            u64::from_le_bytes(suppl_data[range].try_into().unwrap())
+        };
+        let iso = |seconds| unix_to_iso8601(seconds).map(Some);
+        let status = |range: core::ops::Range<usize>| {
+            slice_to_string_null_terminated(&suppl_data[range]).map(Some)
+        };
 
-        let tcb_date = u64::from_le_bytes(tcb_date_bytes.try_into().unwrap());
-        let tcb_status = slice_to_string_null_terminated(tcb_status_bytes)?;
+        let platform = date(Report::R_PLATFORM_TCB_DATE);
+        let platform2 = date(Report::R_PLATFORM_TCB_DATE2);
+        let tdx_module = date(Report::R_TDX_MODULE_TCB_DATE);
+        let tdx_module2 = date(Report::R_TDX_MODULE_TCB_DATE2);
+        let attestation_module = date(Report::R_ATTESTATION_MODULE_TCB_DATE);
+        // Do not rely on the library including every component in the effective dates.
+        let tcb_date = [platform, tdx_module, attestation_module]
+            .into_iter()
+            .fold(date(Report::R_TCB_DATE), u64::min);
+        let tcb_date2 = [platform2, tdx_module2, attestation_module]
+            .into_iter()
+            .fold(date(Report::R_TCB_DATE2), u64::min);
 
-        Ok((unix_to_iso8601(tcb_date)?, tcb_status))
+        info.tcb_date = iso(tcb_date)?;
+        // The platform status. Its 32-byte field cannot hold
+        // ConfigurationAndSWHardeningNeeded, so the library writes
+        // ERR_StatusNameTooLong instead. The combined status (R_TCB_STATUS) is
+        // not evaluated: every component status is checked on its own.
+        let platform_status = status(Report::R_PLATFORM_TCB_STATUS)?.map(|s| {
+            if s == "ERR_StatusNameTooLong" {
+                "ConfigurationAndSWHardeningNeeded".to_string()
+            } else {
+                s
+            }
+        });
+        info.tcb_status = platform_status;
+        info.tcb_date2 = iso(tcb_date2)?;
+        info.tcb_status2 = status(Report::R_PLATFORM_TCB_STATUS2)?;
+        info.platform_tcb_date = iso(platform)?;
+        info.platform_tcb_date2 = iso(platform2)?;
+        info.tdx_module_tcb_date = iso(tdx_module)?;
+        info.tdx_module_tcb_status = status(Report::R_TDX_MODULE_TCB_STATUS)?;
+        info.tdx_module_tcb_date2 = iso(tdx_module2)?;
+        info.tdx_module_tcb_status2 = status(Report::R_TDX_MODULE_TCB_STATUS2)?;
+        info.attestation_module_tcb_date = iso(attestation_module)?;
+        info.attestation_module_tcb_status = status(Report::R_ATTESTATION_MODULE_TCB_STATUS)?;
+        Ok(())
     }
 
     fn unix_to_iso8601(unix_timestamp: u64) -> Result<String, PolicyError> {
@@ -1165,16 +1203,49 @@ mod v2 {
             }])
         }
 
+        const TCB_DATE_RANGES: [core::ops::Range<usize>; 7] = [
+            Report::R_TCB_DATE,
+            Report::R_PLATFORM_TCB_DATE,
+            Report::R_ATTESTATION_MODULE_TCB_DATE,
+            Report::R_TDX_MODULE_TCB_DATE,
+            Report::R_PLATFORM_TCB_DATE2,
+            Report::R_TDX_MODULE_TCB_DATE2,
+            Report::R_TCB_DATE2,
+        ];
+        const TCB_STATUS_RANGES: [core::ops::Range<usize>; 6] = [
+            Report::R_PLATFORM_TCB_STATUS,
+            Report::R_ATTESTATION_MODULE_TCB_STATUS,
+            Report::R_TDX_MODULE_TCB_STATUS,
+            Report::R_PLATFORM_TCB_STATUS2,
+            Report::R_TDX_MODULE_TCB_STATUS2,
+            Report::R_TCB_STATUS,
+        ];
+
+        /// Supplemental data whose TCB dates are all `timestamp` and statuses `UpToDate`.
+        pub(super) fn suppl_data_with_tcb(timestamp: u64) -> Vec<u8> {
+            let mut data = vec![0; REPORT_DATA_SIZE];
+            for range in TCB_DATE_RANGES {
+                data[range].copy_from_slice(&timestamp.to_le_bytes());
+            }
+            let status = TcbStatus::UpToDate.as_str().as_bytes();
+            for range in TCB_STATUS_RANGES {
+                data[range.start..][..status.len()].copy_from_slice(status);
+            }
+            data
+        }
+
+        pub(super) fn set_date(data: &mut [u8], range: core::ops::Range<usize>, timestamp: u64) {
+            data[range].copy_from_slice(&timestamp.to_le_bytes());
+        }
+
         fn evaluation_results(
             policy: &VerifiedPolicy,
             tdreport: &TdxReport,
         ) -> [Result<PolicyEvaluationInfo, PolicyError>; 2] {
-            let mut suppl_data = [0; REPORT_DATA_SIZE];
+            let mut suppl_data = suppl_data_with_tcb(0);
             let td_info_range = Report::R_MIGTD_ATTR_TD.start..Report::R_MIGTD_RTMR3.end;
             let td_info_size = td_info_range.len();
             suppl_data[td_info_range].copy_from_slice(&tdreport.td_info.as_bytes()[..td_info_size]);
-            let status = TcbStatus::UpToDate.as_str().as_bytes();
-            suppl_data[Report::R_TCB_STATUS.start..][..status.len()].copy_from_slice(status);
             assert_eq!(
                 compute_tdinfo_hash_from_report(&Report::new(&suppl_data).unwrap()).unwrap(),
                 servtd_info_hash_from_td_info(&tdreport.td_info, 0).unwrap()
@@ -1226,13 +1297,7 @@ mod v2 {
                 servtd_info_hash_from_td_info(&tdreport.td_info, 0).unwrap();
             servtd_ext.cur_servtd_info_hash = servtd_ext.init_servtd_info_hash;
             let fmspc = [0, 0xC0, 0x6F, 0, 0, 0];
-            let snapshot = |timestamp: u64| {
-                let mut data = vec![0; REPORT_DATA_SIZE];
-                data[Report::R_TCB_DATE].copy_from_slice(&timestamp.to_le_bytes());
-                let status = b"UpToDate";
-                data[Report::R_TCB_STATUS.start..][..status.len()].copy_from_slice(status);
-                data
-            };
+            let snapshot = suppl_data_with_tcb;
             let peer_snapshot = snapshot(1_735_689_600); // 2025-01-01
 
             for is_source in [true, false] {
@@ -1289,6 +1354,224 @@ mod v2 {
                     }
                 }
             }
+        }
+
+        const DATE_2024: u64 = 1_704_067_200; // 2024-01-01
+        const DATE_2025: u64 = 1_735_689_600; // 2025-01-01
+        const DATE_2026: u64 = 1_767_225_600; // 2026-01-01
+
+        /// Evaluate a peer against the local reference under a common `global` rule.
+        pub(super) fn evaluate_global_rule(
+            global: serde_json::Value,
+            peer: &[u8],
+            local: &[u8],
+        ) -> Result<(), PolicyError> {
+            let mut value = policy_json();
+            value["policyData"]["policy"] = serde_json::json!([{ "global": global }]);
+            let input = serde_json::to_vec(&value).unwrap();
+            let mut policy = load_policy(&input, ISSUER_CHAIN);
+            let tdreport =
+                TdxReport::read_from_bytes(&[0; core::mem::size_of::<TdxReport>()]).unwrap();
+            endorse_test_report(&mut policy, &tdreport);
+            let evaluate = |data: &[u8]| {
+                setup_evaluation_data(
+                    [0x00, 0xC0, 0x6F, 0x00, 0x00, 0x00],
+                    data,
+                    &policy,
+                    policy.get_collaterals(),
+                    0,
+                )
+            };
+            let peer = evaluate(peer)?;
+            let local = evaluate(local)?;
+            policy
+                .policy_data
+                .evaluate_policy_common(&peer, &local, false)
+        }
+
+        fn tcb_date_rule(reference: &str) -> serde_json::Value {
+            serde_json::json!({
+                "tcb": {
+                    "tcbDate": { "operation": "greater-or-equal", "reference": reference }
+                }
+            })
+        }
+
+        #[test]
+        fn outdated_tdx_module_fails_tcb_date_bar() {
+            let local = suppl_data_with_tcb(DATE_2026);
+            let bar = serde_json::json!({
+                "tcbDate": { "operation": "greater-or-equal", "reference": "2025-01-01T00:00:00Z" }
+            });
+            for rule in [
+                tcb_date_rule("2025-01-01T00:00:00Z"),
+                serde_json::json!({ "tdxModule": bar }),
+            ] {
+                // Platform and attestation module are newer than the bar, the TDX module is older.
+                let mut peer = suppl_data_with_tcb(DATE_2026);
+                set_date(&mut peer, Report::R_TDX_MODULE_TCB_DATE, DATE_2024);
+                // Effective date without the TDX module, as reported by older libraries.
+                assert!(matches!(
+                    evaluate_global_rule(rule.clone(), &peer, &local),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+                set_date(&mut peer, Report::R_TCB_DATE, DATE_2024);
+                assert!(matches!(
+                    evaluate_global_rule(rule.clone(), &peer, &local),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+                set_date(&mut peer, Report::R_TDX_MODULE_TCB_DATE2, DATE_2024);
+                set_date(&mut peer, Report::R_TCB_DATE2, DATE_2024);
+                assert!(matches!(
+                    evaluate_global_rule(rule.clone(), &peer, &local),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+
+                evaluate_global_rule(rule, &suppl_data_with_tcb(DATE_2026), &local).unwrap();
+            }
+        }
+
+        #[test]
+        fn tcb_date_bar_applies_to_svn2_absolute() {
+            let local = suppl_data_with_tcb(DATE_2026);
+            let rule = tcb_date_rule("2025-01-01T00:00:00Z");
+
+            let mut peer = suppl_data_with_tcb(DATE_2026);
+            set_date(&mut peer, Report::R_PLATFORM_TCB_DATE2, DATE_2024);
+            assert!(matches!(
+                evaluate_global_rule(rule.clone(), &peer, &local),
+                Err(PolicyError::TcbEvaluation)
+            ));
+            set_date(&mut peer, Report::R_TCB_DATE2, DATE_2024);
+            assert!(matches!(
+                evaluate_global_rule(rule.clone(), &peer, &local),
+                Err(PolicyError::TcbEvaluation)
+            ));
+
+            // A quote without TEE_TCB_SVN2 reports *2 equal to the base values.
+            evaluate_global_rule(rule.clone(), &suppl_data_with_tcb(DATE_2025), &local).unwrap();
+            assert!(matches!(
+                evaluate_global_rule(rule, &suppl_data_with_tcb(DATE_2024), &local),
+                Err(PolicyError::TcbEvaluation)
+            ));
+        }
+
+        #[test]
+        fn tcb_date_bar_applies_to_svn2_relative() {
+            for reference in ["self", "init"] {
+                let rule = tcb_date_rule(reference);
+                let local = suppl_data_with_tcb(DATE_2025);
+
+                let mut peer = suppl_data_with_tcb(DATE_2026);
+                set_date(&mut peer, Report::R_TCB_DATE2, DATE_2024);
+                set_date(&mut peer, Report::R_PLATFORM_TCB_DATE2, DATE_2024);
+                assert!(matches!(
+                    evaluate_global_rule(rule.clone(), &peer, &local),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+
+                // The peer's SVN2 date is compared with the local SVN2 date.
+                let mut local2 = suppl_data_with_tcb(DATE_2025);
+                set_date(
+                    &mut local2,
+                    Report::R_ATTESTATION_MODULE_TCB_DATE,
+                    DATE_2026,
+                );
+                set_date(&mut local2, Report::R_TCB_DATE2, DATE_2026);
+                set_date(&mut local2, Report::R_PLATFORM_TCB_DATE2, DATE_2026);
+                set_date(&mut local2, Report::R_TDX_MODULE_TCB_DATE2, DATE_2026);
+                let mut peer = suppl_data_with_tcb(DATE_2026);
+                set_date(&mut peer, Report::R_TCB_DATE2, DATE_2025);
+                assert!(matches!(
+                    evaluate_global_rule(rule.clone(), &peer, &local2),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+
+                evaluate_global_rule(rule.clone(), &suppl_data_with_tcb(DATE_2025), &local)
+                    .unwrap();
+                assert!(matches!(
+                    evaluate_global_rule(rule, &suppl_data_with_tcb(DATE_2024), &local),
+                    Err(PolicyError::TcbEvaluation)
+                ));
+            }
+        }
+
+        #[test]
+        fn tcb_status_policy_applies_to_svn2() {
+            let rule = serde_json::json!({
+                "tcb": {
+                    "tcbStatusAccepted": { "operation": "allow-list", "reference": ["UpToDate"] }
+                }
+            });
+            let local = suppl_data_with_tcb(DATE_2025);
+            let mut peer = suppl_data_with_tcb(DATE_2025);
+            let status = Report::R_PLATFORM_TCB_STATUS2;
+            peer[status.clone()].fill(0);
+            peer[status.start..][..19].copy_from_slice(b"ConfigurationNeeded");
+            assert!(matches!(
+                evaluate_global_rule(rule.clone(), &peer, &local),
+                Err(PolicyError::TcbEvaluation)
+            ));
+
+            peer[status.clone()].fill(0);
+            peer[status.start..][..9].copy_from_slice(b"OutOfDate");
+            evaluate_global_rule(rule, &peer, &local).unwrap();
+        }
+
+        fn set_status(data: &mut [u8], range: core::ops::Range<usize>, status: &[u8]) {
+            data[range.clone()].fill(0);
+            data[range.start..][..status.len()].copy_from_slice(status);
+        }
+
+        #[test]
+        fn overlong_platform_status_name_is_configuration_and_sw_hardening() {
+            let rule = |accepted: &str| {
+                serde_json::json!({
+                    "tcb": {
+                        "tcbStatusAccepted": { "operation": "allow-list", "reference": [accepted] }
+                    }
+                })
+            };
+            let local = suppl_data_with_tcb(DATE_2025);
+            let mut peer = suppl_data_with_tcb(DATE_2025);
+            set_status(
+                &mut peer,
+                Report::R_PLATFORM_TCB_STATUS,
+                b"ERR_StatusNameTooLong",
+            );
+            // Accepted as a Configuration* status, which allow-list
+            // "ConfigurationNeeded" covers.
+            evaluate_global_rule(rule("ConfigurationNeeded"), &peer, &local).unwrap();
+            assert!(matches!(
+                evaluate_global_rule(rule("UpToDate"), &peer, &local),
+                Err(PolicyError::TcbEvaluation)
+            ));
+
+            // Only the 32-byte platform status uses the token.
+            let mut peer = suppl_data_with_tcb(DATE_2025);
+            set_status(
+                &mut peer,
+                Report::R_TDX_MODULE_TCB_STATUS,
+                b"ERR_StatusNameTooLong",
+            );
+            assert!(evaluate_global_rule(rule("ConfigurationNeeded"), &peer, &local).is_err());
+        }
+
+        #[test]
+        fn combined_tcb_status_is_not_evaluated() {
+            let rule = serde_json::json!({
+                "tcb": {
+                    "tcbStatusAccepted": { "operation": "allow-list", "reference": ["UpToDate"] }
+                }
+            });
+            let local = suppl_data_with_tcb(DATE_2025);
+            let mut peer = suppl_data_with_tcb(DATE_2025);
+            set_status(
+                &mut peer,
+                Report::R_TCB_STATUS,
+                b"TDRelaunchAdvisedConfigurationNeeded",
+            );
+            evaluate_global_rule(rule, &peer, &local).unwrap();
         }
 
         fn assert_unendorsed(policy: &VerifiedPolicy, tdreport: &TdxReport) {

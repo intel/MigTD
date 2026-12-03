@@ -228,7 +228,7 @@ pub(crate) fn gen_quote_spdm(report_data: &[u8]) -> Result<GeneratedQuote, Migra
 /// The REPORTDATA in the verified report should equal SHA384(expected_report_data),
 /// mirroring the binding created by gen_quote_spdm().
 ///
-/// `supplemental_data` is the output of verify_quote() (774 bytes),
+/// `supplemental_data` is the output of verify_quote() (`servtd_tdx_quote_suppl_data`),
 /// which contains the REPORTDATA at offset 520..568 (48 bytes).
 pub fn verify_peer_report_data(
     supplemental_data: &[u8],
