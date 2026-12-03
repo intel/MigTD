@@ -231,6 +231,94 @@ separate signed artifact to avoid the mapping/image circular dependency.
 Legacy policies embedding `servtdTcbMapping` or
 `servtdTcbMappingIssuerChain` are rejected.
 
+### Platform TCB checks (`global`)
+
+`global` checks the TCB of the peer quote's verification result. The TCB has
+three components: the platform, the TDX module and the attestation module (the
+Quoting Enclave). Each `global` entry uses one of two forms. An entry with both
+forms is rejected when the policy is loaded.
+
+Common form (`global.tcb`): one set of limits applies to every component.
+
+```json
+{
+  "global": {
+    "tcb": {
+      "tcbDate": { "operation": "greater-or-equal", "reference": "2025-01-01T00:00:00Z" },
+      "tcbStatusAccepted": { "operation": "allow-list", "reference": ["ConfigurationNeeded"] },
+      "tcbEvaluationDataNumber": { "operation": "greater-or-equal", "reference": 17 }
+    }
+  }
+}
+```
+
+- `tcbDate` is compared with the effective TCB date: the oldest of the
+  platform, TDX module and attestation module TCB dates. An absolute reference
+  therefore bounds every component. MigTD takes the minimum of the reported
+  component dates itself, so an outdated TDX module lowers the date even if the
+  attestation library left it out. With `self` or `init`, the peer's effective
+  date is compared with the local effective date.
+- `tcbStatusAccepted` applies to the status of every component.
+- `tcbEvaluationDataNumber` applies to the TCB Info (platform and TDX module)
+  and to the QE Identity in the collateral.
+
+Per-component form (`global.platform`, `global.tdxModule`,
+`global.attestationModule`): each component has its own limits, so the
+components can advance at different rates, for example a newer TDX module on an
+older platform. With `self` or `init`, each component is compared with the same
+local component.
+
+```json
+{
+  "global": {
+    "platform": {
+      "fmspc": { "operation": "allow-list", "reference": ["00C06F000000"] },
+      "tcbDate": { "operation": "greater-or-equal", "reference": "2025-01-01T00:00:00Z" },
+      "tcbStatusAccepted": { "operation": "allow-list", "reference": ["ConfigurationNeeded"] },
+      "tcbEvaluationDataNumber": { "operation": "greater-or-equal", "reference": 17 }
+    },
+    "tdxModule": {
+      "tcbDate": { "operation": "greater-or-equal", "reference": "2025-06-01T00:00:00Z" },
+      "tcbStatusAccepted": { "operation": "allow-list", "reference": ["UpToDate"] }
+    },
+    "attestationModule": {
+      "tcbDate": { "operation": "greater-or-equal", "reference": "2024-01-01T00:00:00Z" },
+      "tcbStatusAccepted": { "operation": "allow-list", "reference": ["UpToDate"] },
+      "tcbEvaluationDataNumber": { "operation": "greater-or-equal", "reference": 17 }
+    }
+  }
+}
+```
+
+- `platform.fmspc` is not a TCB limit and may also be used with `global.tcb`.
+- `platform.tcbEvaluationDataNumber` checks the TCB Info, which also holds the
+  TDX module identities, so `tdxModule` has no evaluation data number.
+  `attestationModule.tcbEvaluationDataNumber` checks the QE Identity.
+- A TDX module status is `UpToDate`, `OutOfDate` or `Revoked`. A TDX module
+  without a module identity (TEE_TCB_SVN[1] is 0) is matched as part of the
+  platform TCB level and reports the platform date and status.
+- Unknown keys in `global`, `platform`, `tdxModule` and `attestationModule` are
+  rejected.
+
+For both forms:
+
+- After a TD-preserving TDX module update, the quote carries a second TDX
+  module SVN, TEE_TCB_SVN2. Every `tcbDate` and `tcbStatusAccepted` rule is
+  applied to the values evaluated on TEE_TCB_SVN and again to those evaluated
+  on TEE_TCB_SVN2. An absolute reference applies to both. With `self` or `init`,
+  each value is compared with the matching local value. A quote without
+  TEE_TCB_SVN2 reports the same values for both, so the second check has no
+  effect. The attestation module does not depend on TEE_TCB_SVN2.
+- `UpToDate`, `SWHardeningNeeded` and `OutOfDate` are always accepted. A
+  `Revoked` status of any component is always rejected.
+- The combined status reported by the attestation library, which may include
+  TD relaunch advice, is not evaluated; the component statuses are.
+
+Rebinding skips `global` checks.
+
+Supplemental data from the attestation library must be 1014 bytes (DCAP 1.28 or
+later); quote verification with an older library fails.
+
 ### Release SVN and policy SVN
 
 The mapping's `isvsvn` orders complete TDINFO values, including the measured

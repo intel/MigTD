@@ -227,6 +227,27 @@ pub fn get_tcb_evaluation_number_from_collateral(
     Ok(platform_tcb.tcb_info.tcb_evaluation_data_number)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QeIdentity {
+    enclave_identity: EnclaveIdentity,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnclaveIdentity {
+    tcb_evaluation_data_number: u32,
+}
+
+/// TCB evaluation data number of the attestation module (QE Identity).
+pub fn get_qe_identity_evaluation_number_from_collateral(
+    collateral: &Collateral,
+) -> Result<u32, PolicyError> {
+    let qe_identity = serde_json::from_str::<QeIdentity>(&collateral.qe_identity)
+        .map_err(|_| PolicyError::InvalidCollateral)?;
+    Ok(qe_identity.enclave_identity.tcb_evaluation_data_number)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -281,5 +302,9 @@ mod test {
 
         assert!(tcb_evaluation_number.is_ok());
         assert_eq!(tcb_evaluation_number.unwrap(), 5);
+        assert_eq!(
+            get_qe_identity_evaluation_number_from_collateral(&collateral).unwrap(),
+            5
+        );
     }
 }

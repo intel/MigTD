@@ -158,14 +158,36 @@ pub struct PolicyEvaluationInfo {
     /// The TEE_TCB_SVN of MigTD
     pub tee_tcb_svn: Option<[u8; 16]>,
 
-    /// The date of the Trusted Computing Base (TCB) in ISO-8601 format, e.g. "2023-06-19T00:00:00Z"
+    /// The effective TCB date in ISO-8601 format, e.g. "2023-06-19T00:00:00Z":
+    /// the oldest of the platform, TDX module and attestation module dates
     pub tcb_date: Option<String>,
 
-    /// The status of the TCB
+    /// The status of the platform TCB level
     pub tcb_status: Option<String>,
 
+    /// As `tcb_date`, evaluated on TEE_TCB_SVN2
+    pub tcb_date2: Option<String>,
+
+    /// As `tcb_status`, evaluated on TEE_TCB_SVN2
+    pub tcb_status2: Option<String>,
+
+    pub platform_tcb_date: Option<String>,
+    pub platform_tcb_date2: Option<String>,
+
+    pub tdx_module_tcb_date: Option<String>,
+    pub tdx_module_tcb_status: Option<String>,
+    pub tdx_module_tcb_date2: Option<String>,
+    pub tdx_module_tcb_status2: Option<String>,
+
+    pub attestation_module_tcb_date: Option<String>,
+    pub attestation_module_tcb_status: Option<String>,
+
     /// The TCB evaluation data number used to track TCB revocations and updates
+    /// (TCB Info: platform and TDX module)
     pub tcb_evaluation_number: Option<u32>,
+
+    /// The TCB evaluation data number of the attestation module (QE Identity)
+    pub attestation_module_tcb_evaluation_number: Option<u32>,
 
     /// The FMSPC of platform
     pub fmspc: Option<[u8; 6]>,
@@ -513,7 +535,16 @@ impl<'a> PolicyData<'a> {
     }
 
     pub fn validate(&self) -> bool {
-        !self.id.is_empty() && self.version == "2.0"
+        !self.id.is_empty()
+            && self.version == "2.0"
+            && [&self.policy, &self.forward_policy, &self.backward_policy]
+                .iter()
+                .filter_map(|block| block.as_ref())
+                .flatten()
+                .all(|policy_type| match policy_type {
+                    PolicyTypes::Global(global) => global.validate().is_ok(),
+                    PolicyTypes::Servtd(_) => true,
+                })
     }
 
     pub fn get_policy_svn(&self) -> u32 {
@@ -590,9 +621,17 @@ impl<'a> PolicyData<'a> {
         skip_global: bool,
     ) -> Result<(), PolicyError> {
         if !skip_global {
-            if let Some(status) = value.tcb_status.as_deref() {
-                if TcbStatus::try_from(status)? == TcbStatus::Revoked {
-                    return Err(PolicyError::TcbEvaluation);
+            for status in [
+                &value.tcb_status,
+                &value.tcb_status2,
+                &value.tdx_module_tcb_status,
+                &value.tdx_module_tcb_status2,
+                &value.attestation_module_tcb_status,
+            ] {
+                if let Some(status) = status.as_deref() {
+                    if TcbStatus::try_from(status)? == TcbStatus::Revoked {
+                        return Err(PolicyError::TcbEvaluation);
+                    }
                 }
             }
         }
@@ -609,31 +648,61 @@ impl<'a> PolicyData<'a> {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+// Parsed once per policy; boxing would only add indirection.
+#[allow(clippy::large_enum_variant)]
 enum PolicyTypes {
     Global(GlobalPolicy),
     Servtd(ServtdPolicy),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GlobalPolicy {
+    /// Common form: one set of limits for every component.
     tcb: Option<TcbPolicy>,
+    /// Per-component form, together with `tdx_module` and `attestation_module`.
     platform: Option<PlatformPolicy>,
+    tdx_module: Option<TdxModulePolicy>,
+    attestation_module: Option<AttestationModulePolicy>,
     crl: Option<CrlPolicy>,
 }
 
 impl GlobalPolicy {
+    /// An entry uses either the common or the per-component form, not both.
+    fn validate(&self) -> Result<(), PolicyError> {
+        let per_component = self.tdx_module.is_some()
+            || self.attestation_module.is_some()
+            || self
+                .platform
+                .as_ref()
+                .is_some_and(PlatformPolicy::has_tcb_rules);
+        if self.tcb.is_some() && per_component {
+            return Err(PolicyError::InvalidPolicy);
+        }
+        Ok(())
+    }
+
     fn evaluate(
         &self,
         value: &PolicyEvaluationInfo,
         relative_reference: &PolicyEvaluationInfo,
     ) -> Result<(), PolicyError> {
+        self.validate()?;
+
         if let Some(tcb_policy) = &self.tcb {
             tcb_policy.evaluate(value, relative_reference)?;
         }
 
         if let Some(platform_policy) = &self.platform {
             platform_policy.evaluate(value, relative_reference)?;
+        }
+
+        if let Some(tdx_module_policy) = &self.tdx_module {
+            tdx_module_policy.evaluate(value, relative_reference)?;
+        }
+
+        if let Some(attestation_module_policy) = &self.attestation_module {
+            attestation_module_policy.evaluate(value, relative_reference)?;
         }
 
         if let Some(crl_policy) = &self.crl {
@@ -659,42 +728,50 @@ impl TcbPolicy {
         relative_reference: &PolicyEvaluationInfo,
     ) -> Result<(), PolicyError> {
         if let Some(property) = &self.tcb_evaluation_data_number {
-            let tcb_evaluation_number = value
-                .tcb_evaluation_number
-                .ok_or(PolicyError::TcbEvaluation)?;
-            if !property.evaluate_integer(
-                tcb_evaluation_number,
-                relative_reference.tcb_evaluation_number,
-            )? {
-                return Err(PolicyError::TcbEvaluation);
+            for (number, reference) in [
+                (
+                    value.tcb_evaluation_number,
+                    relative_reference.tcb_evaluation_number,
+                ),
+                (
+                    value.attestation_module_tcb_evaluation_number,
+                    relative_reference.attestation_module_tcb_evaluation_number,
+                ),
+            ] {
+                check_tcb_evaluation_number(property, number, reference)?;
             }
         }
 
         if let Some(tcb_status_policy) = &self.tcb_status_accepted {
-            if !tcb_status_policy.evaluate_tcb_status(
-                value
-                    .tcb_status
-                    .as_deref()
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or(PolicyError::TcbEvaluation)?,
-                relative_reference
-                    .tcb_status
-                    .as_deref()
-                    .and_then(|s| s.try_into().ok()),
-            )? {
-                return Err(PolicyError::TcbEvaluation);
+            for (status, reference) in [
+                (&value.tcb_status, &relative_reference.tcb_status),
+                (&value.tcb_status2, &relative_reference.tcb_status2),
+                (
+                    &value.tdx_module_tcb_status,
+                    &relative_reference.tdx_module_tcb_status,
+                ),
+                (
+                    &value.tdx_module_tcb_status2,
+                    &relative_reference.tdx_module_tcb_status2,
+                ),
+                (
+                    &value.attestation_module_tcb_status,
+                    &relative_reference.attestation_module_tcb_status,
+                ),
+            ] {
+                check_tcb_status(tcb_status_policy, status, reference)?;
             }
         }
 
+        // The effective dates are the oldest component dates, so an absolute
+        // reference bounds every component. A TEE_TCB_SVN2 date is held to the
+        // same bar as its TEE_TCB_SVN date.
         if let Some(tcb_date_policy) = &self.tcb_date {
-            if !tcb_date_policy.evaluate_string(
-                value
-                    .tcb_date
-                    .as_deref()
-                    .ok_or(PolicyError::TcbEvaluation)?,
-                relative_reference.tcb_date.as_deref(),
-            )? {
-                return Err(PolicyError::TcbEvaluation);
+            for (date, reference) in [
+                (&value.tcb_date, &relative_reference.tcb_date),
+                (&value.tcb_date2, &relative_reference.tcb_date2),
+            ] {
+                check_tcb_date(tcb_date_policy, date, reference)?;
             }
         }
 
@@ -702,12 +779,65 @@ impl TcbPolicy {
     }
 }
 
+fn check_tcb_evaluation_number(
+    policy: &PolicyProperty,
+    value: Option<u32>,
+    relative_reference: Option<u32>,
+) -> Result<(), PolicyError> {
+    let value = value.ok_or(PolicyError::TcbEvaluation)?;
+    if !policy.evaluate_integer(value, relative_reference)? {
+        return Err(PolicyError::TcbEvaluation);
+    }
+    Ok(())
+}
+
+fn check_tcb_date(
+    policy: &PolicyProperty,
+    value: &Option<String>,
+    relative_reference: &Option<String>,
+) -> Result<(), PolicyError> {
+    let value = value.as_deref().ok_or(PolicyError::TcbEvaluation)?;
+    if !policy.evaluate_string(value, relative_reference.as_deref())? {
+        return Err(PolicyError::TcbEvaluation);
+    }
+    Ok(())
+}
+
+fn check_tcb_status(
+    policy: &PolicyProperty,
+    value: &Option<String>,
+    relative_reference: &Option<String>,
+) -> Result<(), PolicyError> {
+    let value = value
+        .as_deref()
+        .and_then(|s| s.try_into().ok())
+        .ok_or(PolicyError::TcbEvaluation)?;
+    let relative_reference = relative_reference
+        .as_deref()
+        .and_then(|s| s.try_into().ok());
+    if !policy.evaluate_tcb_status(value, relative_reference)? {
+        return Err(PolicyError::TcbEvaluation);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlatformPolicy {
     fmspc: Option<PolicyProperty>,
+    tcb_date: Option<PolicyProperty>,
+    tcb_status_accepted: Option<PolicyProperty>,
+    /// TCB Info, which also holds the TDX module identities.
+    tcb_evaluation_data_number: Option<PolicyProperty>,
 }
 
 impl PlatformPolicy {
+    fn has_tcb_rules(&self) -> bool {
+        self.tcb_date.is_some()
+            || self.tcb_status_accepted.is_some()
+            || self.tcb_evaluation_data_number.is_some()
+    }
+
     fn evaluate(
         &self,
         value: &PolicyEvaluationInfo,
@@ -722,6 +852,130 @@ impl PlatformPolicy {
             if !property.evaluate_string(&bytes_to_hex_string(fmspc), relative.as_deref())? {
                 return Err(PolicyError::TcbEvaluation);
             }
+        }
+
+        if let Some(property) = &self.tcb_evaluation_data_number {
+            check_tcb_evaluation_number(
+                property,
+                value.tcb_evaluation_number,
+                relative_reference.tcb_evaluation_number,
+            )?;
+        }
+
+        if let Some(property) = &self.tcb_status_accepted {
+            for (status, reference) in [
+                (&value.tcb_status, &relative_reference.tcb_status),
+                (&value.tcb_status2, &relative_reference.tcb_status2),
+            ] {
+                check_tcb_status(property, status, reference)?;
+            }
+        }
+
+        if let Some(property) = &self.tcb_date {
+            for (date, reference) in [
+                (
+                    &value.platform_tcb_date,
+                    &relative_reference.platform_tcb_date,
+                ),
+                (
+                    &value.platform_tcb_date2,
+                    &relative_reference.platform_tcb_date2,
+                ),
+            ] {
+                check_tcb_date(property, date, reference)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Its TCB Info evaluation data number is set through `platform`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TdxModulePolicy {
+    tcb_date: Option<PolicyProperty>,
+    tcb_status_accepted: Option<PolicyProperty>,
+}
+
+impl TdxModulePolicy {
+    fn evaluate(
+        &self,
+        value: &PolicyEvaluationInfo,
+        relative_reference: &PolicyEvaluationInfo,
+    ) -> Result<(), PolicyError> {
+        if let Some(property) = &self.tcb_status_accepted {
+            for (status, reference) in [
+                (
+                    &value.tdx_module_tcb_status,
+                    &relative_reference.tdx_module_tcb_status,
+                ),
+                (
+                    &value.tdx_module_tcb_status2,
+                    &relative_reference.tdx_module_tcb_status2,
+                ),
+            ] {
+                check_tcb_status(property, status, reference)?;
+            }
+        }
+
+        if let Some(property) = &self.tcb_date {
+            for (date, reference) in [
+                (
+                    &value.tdx_module_tcb_date,
+                    &relative_reference.tdx_module_tcb_date,
+                ),
+                (
+                    &value.tdx_module_tcb_date2,
+                    &relative_reference.tdx_module_tcb_date2,
+                ),
+            ] {
+                check_tcb_date(property, date, reference)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// The attestation module (Quoting Enclave) does not depend on TEE_TCB_SVN2.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttestationModulePolicy {
+    tcb_date: Option<PolicyProperty>,
+    tcb_status_accepted: Option<PolicyProperty>,
+    /// QE Identity
+    tcb_evaluation_data_number: Option<PolicyProperty>,
+}
+
+impl AttestationModulePolicy {
+    fn evaluate(
+        &self,
+        value: &PolicyEvaluationInfo,
+        relative_reference: &PolicyEvaluationInfo,
+    ) -> Result<(), PolicyError> {
+        if let Some(property) = &self.tcb_evaluation_data_number {
+            check_tcb_evaluation_number(
+                property,
+                value.attestation_module_tcb_evaluation_number,
+                relative_reference.attestation_module_tcb_evaluation_number,
+            )?;
+        }
+
+        if let Some(property) = &self.tcb_status_accepted {
+            check_tcb_status(
+                property,
+                &value.attestation_module_tcb_status,
+                &relative_reference.attestation_module_tcb_status,
+            )?;
+        }
+
+        if let Some(property) = &self.tcb_date {
+            check_tcb_date(
+                property,
+                &value.attestation_module_tcb_date,
+                &relative_reference.attestation_module_tcb_date,
+            )?;
         }
 
         Ok(())
@@ -1534,17 +1788,17 @@ mod test {
         let global = include_str!("../../test/policy_v2/global.json");
         let global_policy = serde_json::from_str::<GlobalPolicy>(global).unwrap();
         let mut value = PolicyEvaluationInfo {
-            tee_tcb_svn: None,
             tcb_date: Some("2025-09-01T00:00:00Z".to_string()),
             tcb_status: Some("UpToDate".to_string()),
+            tcb_date2: Some("2025-09-01T00:00:00Z".to_string()),
+            tcb_status2: Some("UpToDate".to_string()),
+            tdx_module_tcb_status: Some("UpToDate".to_string()),
+            tdx_module_tcb_status2: Some("UpToDate".to_string()),
+            attestation_module_tcb_status: Some("UpToDate".to_string()),
             tcb_evaluation_number: Some(15),
+            attestation_module_tcb_evaluation_number: Some(15),
             fmspc: Some([0x10, 0xC0, 0x6F, 0x00, 0x00, 0x00]),
-            migtd_isvsvn: None,
-            migtd_tcb_status: None,
-            migtd_tcb_date: None,
-            pck_crl_num: None,
-            root_ca_crl_num: None,
-            servtd_crl_num: None,
+            ..Default::default()
         };
         let relative_ref = PolicyEvaluationInfo::default();
         assert!(global_policy.evaluate(&value, &relative_ref).is_ok());
@@ -1571,6 +1825,215 @@ mod test {
         value.fmspc = Some([0x10, 0xC0, 0x6F, 0x00, 0x00, 0x00]);
 
         assert!(global_policy.evaluate(&value, &relative_ref).is_ok());
+    }
+
+    fn component_value(date: &str) -> PolicyEvaluationInfo {
+        let date = || Some(date.to_string());
+        let status = || Some("UpToDate".to_string());
+        PolicyEvaluationInfo {
+            tcb_date: date(),
+            tcb_status: status(),
+            tcb_date2: date(),
+            tcb_status2: status(),
+            platform_tcb_date: date(),
+            platform_tcb_date2: date(),
+            tdx_module_tcb_date: date(),
+            tdx_module_tcb_status: status(),
+            tdx_module_tcb_date2: date(),
+            tdx_module_tcb_status2: status(),
+            attestation_module_tcb_date: date(),
+            attestation_module_tcb_status: status(),
+            tcb_evaluation_number: Some(17),
+            attestation_module_tcb_evaluation_number: Some(17),
+            ..Default::default()
+        }
+    }
+
+    fn date_rule(reference: &str) -> serde_json::Value {
+        serde_json::json!({"tcbDate": {"operation": "greater-or-equal", "reference": reference}})
+    }
+
+    #[test]
+    fn test_global_policy_rejects_common_and_per_component_forms() {
+        let common = serde_json::json!({"tcb": date_rule("2025-01-01T00:00:00Z")});
+        for per_component in [
+            serde_json::json!({"platform": date_rule("2025-01-01T00:00:00Z")}),
+            serde_json::json!({"tdxModule": date_rule("2025-01-01T00:00:00Z")}),
+            serde_json::json!({"attestationModule": date_rule("2025-01-01T00:00:00Z")}),
+            serde_json::json!({"platform": {"tcbEvaluationDataNumber": {
+                "operation": "greater-or-equal", "reference": 17}}}),
+        ] {
+            let mut both = common.clone();
+            both.as_object_mut()
+                .unwrap()
+                .extend(per_component.as_object().unwrap().clone());
+            let global: GlobalPolicy = serde_json::from_value(both.clone()).unwrap();
+            assert!(matches!(global.validate(), Err(PolicyError::InvalidPolicy)));
+            let value = component_value("2026-01-01T00:00:00Z");
+            assert!(matches!(
+                global.evaluate(&value, &value),
+                Err(PolicyError::InvalidPolicy)
+            ));
+
+            let mut policy = serde_json::from_str::<PolicyData>(include_str!(
+                "../../test/policy_v2/policy_data.json"
+            ))
+            .unwrap();
+            assert!(policy.validate());
+            policy.backward_policy =
+                Some(serde_json::from_value(serde_json::json!([{ "global": both }])).unwrap());
+            assert!(!policy.validate());
+
+            let global: GlobalPolicy = serde_json::from_value(per_component).unwrap();
+            global.validate().unwrap();
+        }
+
+        // FMSPC is not a TCB rule, so it can stay next to the common form.
+        let global: GlobalPolicy = serde_json::from_value(serde_json::json!({
+            "tcb": date_rule("2025-01-01T00:00:00Z"),
+            "platform": {"fmspc": {"operation": "equal", "reference": "00C06F000000"}}
+        }))
+        .unwrap();
+        global.validate().unwrap();
+    }
+
+    #[test]
+    fn test_global_policy_rejects_unknown_component_fields() {
+        for json in [
+            r#"{"tdxmodule":{}}"#,
+            r#"{"tdxModule":{"tcbEvaluationDataNumber":{"operation":"equal","reference":1}}}"#,
+            r#"{"attestationModule":{"tcbDate2":{"operation":"equal","reference":"self"}}}"#,
+            r#"{"platform":{"tcbdate":{"operation":"equal","reference":"self"}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<GlobalPolicy>(json).is_err(),
+                "{}",
+                json
+            );
+        }
+    }
+
+    #[test]
+    fn test_per_component_policy_lets_components_advance_independently() {
+        let global: GlobalPolicy = serde_json::from_value(serde_json::json!({
+            "platform": date_rule("2025-01-01T00:00:00Z"),
+            "tdxModule": date_rule("2025-06-01T00:00:00Z"),
+            "attestationModule": date_rule("2024-01-01T00:00:00Z"),
+        }))
+        .unwrap();
+        let reference = PolicyEvaluationInfo::default();
+
+        let mut value = component_value("2025-02-01T00:00:00Z");
+        value.tcb_date = Some("2024-02-01T00:00:00Z".to_string());
+        value.tcb_date2 = value.tcb_date.clone();
+        value.tdx_module_tcb_date = Some("2025-07-01T00:00:00Z".to_string());
+        value.tdx_module_tcb_date2 = value.tdx_module_tcb_date.clone();
+        value.attestation_module_tcb_date = Some("2024-02-01T00:00:00Z".to_string());
+        global.evaluate(&value, &reference).unwrap();
+
+        let reject = |change: fn(&mut PolicyEvaluationInfo)| {
+            let mut value = value.clone();
+            change(&mut value);
+            assert!(matches!(
+                global.evaluate(&value, &reference),
+                Err(PolicyError::TcbEvaluation)
+            ));
+        };
+        reject(|v| v.platform_tcb_date = Some("2024-12-31T00:00:00Z".to_string()));
+        reject(|v| v.platform_tcb_date2 = Some("2024-12-31T00:00:00Z".to_string()));
+        reject(|v| v.tdx_module_tcb_date = Some("2025-03-01T00:00:00Z".to_string()));
+        reject(|v| v.tdx_module_tcb_date2 = Some("2025-03-01T00:00:00Z".to_string()));
+        reject(|v| v.attestation_module_tcb_date = Some("2023-12-31T00:00:00Z".to_string()));
+    }
+
+    #[test]
+    fn test_tdx_module_policy_rejects_outdated_module() {
+        // Platform and attestation module are new, the TDX module is old.
+        let mut value = component_value("2026-01-01T00:00:00Z");
+        value.tdx_module_tcb_date = Some("2024-01-01T00:00:00Z".to_string());
+        let reference = PolicyEvaluationInfo::default();
+
+        let global: GlobalPolicy = serde_json::from_value(serde_json::json!({
+            "platform": date_rule("2025-01-01T00:00:00Z"),
+            "tdxModule": date_rule("2025-01-01T00:00:00Z"),
+            "attestationModule": date_rule("2025-01-01T00:00:00Z"),
+        }))
+        .unwrap();
+        assert!(matches!(
+            global.evaluate(&value, &reference),
+            Err(PolicyError::TcbEvaluation)
+        ));
+
+        value.tdx_module_tcb_date = Some("2026-01-01T00:00:00Z".to_string());
+        global.evaluate(&value, &reference).unwrap();
+    }
+
+    #[test]
+    fn test_per_component_policy_relative_reference() {
+        let global: GlobalPolicy = serde_json::from_value(serde_json::json!({
+            "platform": date_rule("self"),
+            "tdxModule": date_rule("self"),
+            "attestationModule": date_rule("self"),
+        }))
+        .unwrap();
+        let reference = component_value("2025-01-01T00:00:00Z");
+        global
+            .evaluate(&component_value("2025-01-01T00:00:00Z"), &reference)
+            .unwrap();
+
+        // Each component is compared with the same local component.
+        let mut value = component_value("2026-01-01T00:00:00Z");
+        value.tdx_module_tcb_date2 = Some("2024-12-31T00:00:00Z".to_string());
+        assert!(matches!(
+            global.evaluate(&value, &reference),
+            Err(PolicyError::TcbEvaluation)
+        ));
+    }
+
+    #[test]
+    fn test_component_status_policies() {
+        let rule = |status| {
+            serde_json::json!({
+                "tcbStatusAccepted": {"operation": "allow-list", "reference": [status]}
+            })
+        };
+        let reference = PolicyEvaluationInfo::default();
+        let mut value = component_value("2025-01-01T00:00:00Z");
+        value.tdx_module_tcb_status2 = Some("ConfigurationNeeded".to_string());
+
+        let common: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({"tcb": rule("UpToDate")})).unwrap();
+        assert!(common.evaluate(&value, &reference).is_err());
+        let tdx_module: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({"tdxModule": rule("UpToDate")})).unwrap();
+        assert!(tdx_module.evaluate(&value, &reference).is_err());
+        let platform: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({"platform": rule("UpToDate")})).unwrap();
+        platform.evaluate(&value, &reference).unwrap();
+        let tdx_module: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({"tdxModule": rule("ConfigurationNeeded")}))
+                .unwrap();
+        tdx_module.evaluate(&value, &reference).unwrap();
+    }
+
+    #[test]
+    fn test_component_tcb_evaluation_numbers() {
+        let rule = serde_json::json!({
+            "tcbEvaluationDataNumber": {"operation": "greater-or-equal", "reference": 17}
+        });
+        let reference = PolicyEvaluationInfo::default();
+        let mut value = component_value("2025-01-01T00:00:00Z");
+        value.attestation_module_tcb_evaluation_number = Some(16);
+
+        let common: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({ "tcb": rule })).unwrap();
+        assert!(common.evaluate(&value, &reference).is_err());
+        let attestation_module: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({ "attestationModule": rule })).unwrap();
+        assert!(attestation_module.evaluate(&value, &reference).is_err());
+        let platform: GlobalPolicy =
+            serde_json::from_value(serde_json::json!({ "platform": rule })).unwrap();
+        platform.evaluate(&value, &reference).unwrap();
     }
 
     #[test]
@@ -1985,6 +2448,32 @@ mod test {
         assert!(
             PolicyData::<'static>::evaluate_policy_block(None, &value, &relative, false).is_err()
         );
+    }
+
+    #[test]
+    fn test_absent_block_denies_revoked_component_status() {
+        let relative = PolicyEvaluationInfo::default();
+        let revoked = || Some("Revoked".to_string());
+        let setters: [fn(&mut PolicyEvaluationInfo, Option<String>); 4] = [
+            |v, s| v.tcb_status2 = s,
+            |v, s| v.tdx_module_tcb_status = s,
+            |v, s| v.tdx_module_tcb_status2 = s,
+            |v, s| v.attestation_module_tcb_status = s,
+        ];
+        for set in setters {
+            let mut value = PolicyEvaluationInfo {
+                tcb_status: Some("UpToDate".to_string()),
+                ..PolicyEvaluationInfo::default()
+            };
+            set(&mut value, revoked());
+            assert!(matches!(
+                PolicyData::<'static>::evaluate_policy_block(None, &value, &relative, false),
+                Err(PolicyError::TcbEvaluation)
+            ));
+            assert!(
+                PolicyData::<'static>::evaluate_policy_block(None, &value, &relative, true).is_ok()
+            );
+        }
     }
 
     #[test]

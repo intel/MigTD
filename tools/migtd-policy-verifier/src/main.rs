@@ -91,6 +91,24 @@ mod tests {
     }
 
     #[test]
+    fn global_entry_uses_one_tcb_form() {
+        let date = json!({"tcbDate": {"operation": "greater-or-equal", "reference": "self"}});
+        let verify = |global: Value| {
+            let mut policy = policy_json(fixtures::EMPTY_CRL);
+            policy["policyData"]["policy"] = json!([{ "global": global }]);
+            let input = serde_json::to_vec(&policy).unwrap();
+            verify_policy(&input, fixtures::POLICY_CHAIN, fixtures::SIGNED_MAPPING)
+        };
+
+        verify(json!({"tcb": date})).unwrap();
+        verify(json!({"platform": date, "tdxModule": date, "attestationModule": date})).unwrap();
+        assert!(matches!(
+            verify(json!({"tcb": date, "tdxModule": date})),
+            Err(PolicyError::InvalidParameter)
+        ));
+    }
+
+    #[test]
     fn rejects_missing_tampered_or_embedded_mapping() {
         let mut policy = policy_json(fixtures::EMPTY_CRL);
         let input = serde_json::to_vec(&policy).unwrap();
