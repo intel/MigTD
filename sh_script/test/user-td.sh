@@ -20,6 +20,8 @@ TELNET_PORT=9088
 INCOMING_PORT=6666
 PRE_BINDING="false"
 SERVTD_HASH=""
+SERVTD_ATTR=""
+SERVTD_ATTR_CONFIG="$(dirname "$(readlink -f "$0")")/../../config/servtd_attr.json"
 
 
 usage() {
@@ -36,12 +38,14 @@ Usage: $(basename "$0") [OPTION]...
   -t <src|dst>              Must set userTD type, src or dst
   -g [true|false]           Use pre-binding or not, default is "false"
   -m [MigTD hash]           Hash of MigTD SERVTD_INFO_HASH, shall be provided if "-g" is true
+  -A <servtd attr>          MigTD SERVTD_ATTR used for binding (decimal or 0x hex),
+                            default is the value in config/servtd_attr.json
   -h                        Show this help
 EOM
 }
 
 process_args() {
-    while getopts "i:k:b:o:p:q:a:r:t:g:m:h" option; do
+    while getopts "i:k:b:o:p:q:a:r:t:g:m:A:h" option; do
         case "${option}" in
             i) GUEST_IMG=$OPTARG;;
             k) KERNEL=$OPTARG;;
@@ -54,6 +58,7 @@ process_args() {
             t) TD_TYPE=$OPTARG;;
             g) PRE_BINDING=$OPTARG;;
             m) SERVTD_HASH=$OPTARG;;
+            A) SERVTD_ATTR=$OPTARG;;
             h) usage
                exit 0
                ;;
@@ -127,6 +132,15 @@ process_args() {
                 ;;
         esac
     fi
+
+    if [[ -z ${SERVTD_ATTR} ]]; then
+        [[ -f ${SERVTD_ATTR_CONFIG} ]] || error "Specify the MigTD SERVTD_ATTR via option \"-A\""
+        SERVTD_ATTR=$(sed -nE 's/^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"?[[:space:]]*([0-9A-Fa-fx]+)[[:space:]]*"?[[:space:]]*,?[[:space:]]*$/\1/p' "${SERVTD_ATTR_CONFIG}")
+    fi
+    [[ ${SERVTD_ATTR} =~ ^(0[xX][0-9A-Fa-f]{1,16}|[0-9]+)$ ]] || error "Invalid SERVTD_ATTR \"${SERVTD_ATTR}\""
+    # MigTD accepts only the IGNORE_XFAM/MRCONFIGID/MROWNER/MROWNERCONFIG bits (33, 35-37).
+    (( (SERVTD_ATTR & ~0x3A00000000) == 0 )) || error "Unsupported SERVTD_ATTR bits in ${SERVTD_ATTR}"
+    SERVTD_ATTR=$(printf '0x%016x' "${SERVTD_ATTR}")
 }
 
 error() {
@@ -161,9 +175,9 @@ OBJ_SUBCOMMAND=" -object tdx-guest,id=tdx0,sept-ve-disable=on,debug=off"
     fi
 
     if [[ ${PRE_BINDING} == "true" ]]; then
-        OBJ_SUBCOMMAND+=",migtd-hash=${SERVTD_HASH},migtd-attr=0x0000000000000000"
+        OBJ_SUBCOMMAND+=",migtd-hash=${SERVTD_HASH},migtd-attr=${SERVTD_ATTR}"
     else
-        OBJ_SUBCOMMAND+=",migtd-pid=${TARGET_PID},migtd-attr=0x0000000000000000"
+        OBJ_SUBCOMMAND+=",migtd-pid=${TARGET_PID},migtd-attr=${SERVTD_ATTR}"
     fi
 
     if [[ -n ${QUOTE_TYPE} ]]; then
