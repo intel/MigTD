@@ -90,7 +90,8 @@ Policy v2 with the default virtio-vsock transport:
 cargo image --no-tdinfo \
   --policy-v2 \
   --policy config/templates/policy_v2_signed.json \
-  --policy-issuer-chain config/templates/policy_issuer_chain.pem
+  --policy-issuer-chain config/templates/policy_issuer_chain.pem \
+  --servtd-tcb-mapping config/templates/tcb_mapping_signed.json
 ```
 
 For Policy v2 with virtio-serial:
@@ -101,8 +102,29 @@ cargo image --no-tdinfo \
   --features stack-guard,virtio-serial \
   --policy-v2 \
   --policy config/templates/policy_v2_signed.json \
-  --policy-issuer-chain config/templates/policy_issuer_chain.pem
+  --policy-issuer-chain config/templates/policy_issuer_chain.pem \
+  --servtd-tcb-mapping config/templates/tcb_mapping_signed.json
 ```
+
+The template TCB mapping lists only a placeholder servTD info hash, so these
+images cannot authenticate a peer. To build Policy v2 images that do, use
+`sh_script/build_policy_v2_test_images.sh`. It generates a test signer PKI,
+packages the policy with platform collateral, and signs a mapping that lists
+every image it builds:
+
+```sh
+# ra/migtd_old (isvsvn 1), ra/migtd_new (isvsvn 2) and skip-ra/migtd
+bash sh_script/build_policy_v2_test_images.sh -- --no-tdinfo
+# virtio-serial
+bash sh_script/build_policy_v2_test_images.sh -- --no-tdinfo \
+  --no-default-features --features stack-guard,virtio-serial
+```
+
+The images are written to `target/policy_v2_test/images` and their hashes to
+`target/policy_v2_test/hashes.json`. The hashes assume the TD fields in
+`config/servtd_info.json`. If the VMM sets different values, for example a
+non-default XFAM, pass them with `--manifest`. See
+[policy_v2.md](policy_v2.md#test-images-for-migration-and-rebinding).
 
 The VMM must orchestrate the rebinding request. For each old/new MigTD, its
 `Service.MigTD.WaitForRequest` response must set operation `2` and include the
