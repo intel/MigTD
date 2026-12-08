@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-# Set output directory
-OUTPUT_DIR="key"
+# Usage: key_gen.sh [output-dir]   (default: key)
+OUTPUT_DIR="${1:-key}"
 MIGTD_SIGNER_EKU_OID="${MIGTD_SIGNER_EKU_OID:-1.3.6.1.4.1.32473.1.1}"
 mkdir -p "$OUTPUT_DIR"
 
