@@ -253,6 +253,9 @@ sign_mapping "$POL/tcb_mapping.json" "$POL/tcb_mapping_signed.json"
 build_images "$POL/tcb_mapping_signed.json" "$IMG"
 
 log "Checking the images against the signed mapping"
+# The MigTD build and migtd-hash both take SERVTD_ATTR from this file.
+SERVTD_ATTR=$(jq -r '.[] | tostring | gsub("^\\s+|\\s+$"; "")' config/servtd_attr.json)
+SERVTD_ATTR=$(printf '0x%016x' "$SERVTD_ATTR")
 hashes="[]"
 expectations=()
 for target in "${TARGETS[@]}"; do
@@ -261,17 +264,18 @@ for target in "${TARGETS[@]}"; do
     info_hash=$(servtd_hash "$variant" "$IMG/$file")
     [[ $info_hash == "$(servtd_hash "$variant" "$BOOTSTRAP/$file")" ]] ||
         die "SERVTD_INFO_HASH of $file changed after enrolling the mapping"
-    hash_attr0=$(servtd_hash "$variant" "$IMG/$file" --servtd-attr 0 --calc-servtd-hash)
-    hashes=$(jq --arg image "images/$file" --argjson isvsvn "$svn" --arg info "$info_hash" \
-        --arg hash "$hash_attr0" \
-        '. + [{image: $image, isvsvn: $isvsvn, servtdInfoHash: $info, servtdHashAttr0: $hash}]' \
+    final_hash=$(servtd_hash "$variant" "$IMG/$file" --calc-servtd-hash)
+    hashes=$(jq --arg image "images/$file" --argjson isvsvn "$svn" --arg attr "$SERVTD_ATTR" \
+        --arg info "$info_hash" --arg hash "$final_hash" \
+        '. + [{image: $image, isvsvn: $isvsvn, servtdAttr: $attr, servtdInfoHash: $info, servtdHash: $hash}]' \
         <<<"$hashes")
     expectations+=(--expect-servtd-info-hash "$info_hash=$svn")
 done
 for svn in 1 2; do
     "$TOOLS/migtd-policy-verifier" --policy "$POL/policy_v2_svn$svn.json" \
         --cert-chain "$POL/policy_issuer_chain.pem" \
-        --servtd-tcb-mapping "$POL/tcb_mapping_signed.json" "${expectations[@]}"
+        --servtd-tcb-mapping "$POL/tcb_mapping_signed.json" \
+        --servtd-attr "$SERVTD_ATTR" "${expectations[@]}"
 done
 jq . <<<"$hashes" >"$OUT/hashes.json"
 
@@ -288,4 +292,4 @@ jq . <<<"$hashes" >"$OUT/hashes.json"
 rm -rf "$BOOTSTRAP"
 
 log "Done: $OUT"
-jq -r '.[] | "\(.image)  isvsvn \(.isvsvn)  SERVTD_INFO_HASH \(.servtdInfoHash)"' "$OUT/hashes.json"
+jq -r '.[] | "\(.image)  isvsvn \(.isvsvn)  SERVTD_ATTR \(.servtdAttr)  SERVTD_INFO_HASH \(.servtdInfoHash)"' "$OUT/hashes.json"

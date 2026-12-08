@@ -620,12 +620,14 @@ signature is randomized and the mapping is not measured.
 The hashes cover the VMM-chosen TD fields in the manifest (ATTRIBUTES, XFAM,
 MRCONFIGID, MROWNER, MROWNERCONFIG). If a peer is rejected because its hash is
 missing from the mapping, rerun with `--manifest` set to the values the VMM
-uses. Bind the images with `SERVTD_ATTR` 0. Pre-binding takes the
-`servtdInfoHash` from `hashes.json`, for example
+uses. Bind the images with the `servtdAttr` from `hashes.json`, which is the
+`SERVTD_ATTR` in `config/servtd_attr.json`. `sh_script/test/user-td.sh` uses
+that value by default; `-A` overrides it. Pre-binding takes the
+`servtdInfoHash`, for example
 `sh_script/test/user-td.sh -g true -m <servtdInfoHash>`. To test rebinding
 from `migtd_old` to `migtd_new`, pre-bind with the `migtd_old` hash.
-`servtdHashAttr0` is the `SERVTD_HASH` from `migtd-hash --calc-servtd-hash`;
-it is not a pre-binding input.
+`servtdHash` is the `SERVTD_HASH` from `migtd-hash --calc-servtd-hash`; it is
+not a pre-binding input.
 
 The generated private keys are stored in `DIR/pki`. Never use them, or images
 signed with them, outside testing.
