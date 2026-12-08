@@ -23,10 +23,26 @@ struct Args {
     #[arg(long)]
     servtd_tcb_mapping: String,
 
-    /// Require a SERVTD_INFO_HASH (hex, SERVTD_ATTR 0) to resolve in the mapping,
-    /// optionally to the given ISV SVN. May be repeated.
+    /// Require a SERVTD_INFO_HASH (hex, masked by --servtd-attr) to resolve in the
+    /// mapping, optionally to the given ISV SVN. May be repeated.
     #[arg(long, value_name = "HASH[=SVN]")]
     expect_servtd_info_hash: Vec<String>,
+
+    /// SERVTD_ATTR the expected hashes were computed with (decimal or 0x hex)
+    #[arg(long, default_value = "0", value_parser = parse_servtd_attr)]
+    servtd_attr: u64,
+}
+
+fn parse_servtd_attr(value: &str) -> Result<u64> {
+    let value = value.trim();
+    match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => value.parse(),
+    }
+    .with_context(|| format!("invalid SERVTD_ATTR {value}"))
 }
 
 fn main() -> Result<()> {
@@ -49,22 +65,30 @@ fn main() -> Result<()> {
     println!("Policy, standalone TCB mapping, and signer chains verified successfully.");
 
     for expectation in &args.expect_servtd_info_hash {
-        let isvsvn = check_expectation(&verified, expectation)?;
+        let isvsvn = check_expectation(&verified, expectation, args.servtd_attr)?;
         println!("{expectation}: resolved to isvsvn {isvsvn}");
     }
 
     Ok(())
 }
 
-fn check_expectation(verified: &VerifiedPolicy, expectation: &str) -> Result<u16> {
+fn check_expectation(
+    verified: &VerifiedPolicy,
+    expectation: &str,
+    servtd_attr: u64,
+) -> Result<u16> {
     let (hash, svn) = match expectation.split_once('=') {
         Some((hash, svn)) => (hash, Some(svn.parse::<u16>().context("invalid SVN")?)),
         None => (expectation, None),
     };
     let hash = hex::decode(hash).with_context(|| format!("invalid hash {hash}"))?;
     let lookup = verified
-        .servtd_lookup_by_servtd_info_hash(&hash, 0)
-        .ok_or_else(|| anyhow::anyhow!("{expectation}: not in the servTD TCB mapping"))?;
+        .servtd_lookup_by_servtd_info_hash(&hash, servtd_attr)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{expectation}: not in the servTD TCB mapping with SERVTD_ATTR {servtd_attr:#x}"
+            )
+        })?;
     if let Some(svn) = svn {
         anyhow::ensure!(
             lookup.isvsvn == svn,
@@ -126,14 +150,24 @@ mod tests {
         let verified =
             verify_policy(&input, fixtures::POLICY_CHAIN, fixtures::SIGNED_MAPPING).unwrap();
         let one = "11".repeat(48);
-        assert_eq!(check_expectation(&verified, &one).unwrap(), 2);
+        assert_eq!(check_expectation(&verified, &one, 0).unwrap(), 2);
         assert_eq!(
-            check_expectation(&verified, &format!("{one}=2")).unwrap(),
+            check_expectation(&verified, &format!("{one}=2"), 0).unwrap(),
             2
         );
-        assert!(check_expectation(&verified, &format!("{one}=1")).is_err());
-        assert!(check_expectation(&verified, &"22".repeat(48)).is_err());
-        assert!(check_expectation(&verified, "zz").is_err());
+        assert!(check_expectation(&verified, &format!("{one}=1"), 0).is_err());
+        assert!(check_expectation(&verified, &"22".repeat(48), 0).is_err());
+        assert!(check_expectation(&verified, "zz", 0).is_err());
+        // The fixture maps the hash without SERVTD_ATTR, so a masked lookup misses.
+        assert!(check_expectation(&verified, &one, 1 << 33).is_err());
+    }
+
+    #[test]
+    fn parses_servtd_attr() {
+        assert_eq!(parse_servtd_attr("0x200000000").unwrap(), 1 << 33);
+        assert_eq!(parse_servtd_attr(" 8589934592 ").unwrap(), 1 << 33);
+        assert_eq!(parse_servtd_attr("0").unwrap(), 0);
+        assert!(parse_servtd_attr("0xzz").is_err());
     }
 
     #[test]
