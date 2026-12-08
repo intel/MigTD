@@ -587,6 +587,45 @@ cmp --silent target/release/expected_servtd_info_hash.txt target/release/final_s
  || { echo "Final image no longer matches its TDINFO endorsement" >&2; exit 1; }
 ```
 
+## Test images for migration and rebinding
+
+`sh_script/build_policy_v2_test_images.sh` runs steps 1-5 with throwaway
+keys. Use it to build images that authenticate each other on a TDX host:
+
+```sh
+bash sh_script/build_policy_v2_test_images.sh [-o DIR] [-c COLLATERAL | --fetch-collateral pre-production] \
+  [-m MANIFEST] [--variants ra,skip-ra] [-- CARGO_IMAGE_ARG...]
+```
+
+The script does the following:
+
+- Generates a test signer PKI (`sh_script/key_gen.sh`) and an empty numbered
+  servTD CRL in `DIR/pki`. An existing `DIR/pki` is reused.
+- Packages `config/templates/policy_v2.json` with the collateral, once with
+  `policySvn` 1 and once with 2. The FMSPC allow-list is set to the FMSPCs in
+  the collateral.
+- Builds the `ra` images `migtd_old` and `migtd_new`. They differ only in the
+  measured `policySvn`, so the mapping gives them `isvsvn` 1 and 2.
+- Builds the `skip-ra` image (`test_disable_ra_and_accept_all`, debug). That
+  build does not measure the policy, so it has one image and one hash.
+- Signs a mapping that lists every image and enrolls it. The images are then
+  checked with `migtd-policy-verifier --expect-servtd-info-hash`.
+
+The outputs are `DIR/images`, `DIR/policy`, `DIR/hashes.json` and
+`DIR/build_info.txt`. With the same commit, `DIR/pki`, collateral
+(`-c DIR/policy/collateral.json`) and manifest, a rebuild gives the same
+servTD info hashes. The image files still differ, because the ECDSA mapping
+signature is randomized and the mapping is not measured.
+
+The hashes cover the VMM-chosen TD fields in the manifest (ATTRIBUTES, XFAM,
+MRCONFIGID, MROWNER, MROWNERCONFIG). If a peer is rejected because its hash is
+missing from the mapping, rerun with `--manifest` set to the values the VMM
+uses. Bind the images with `SERVTD_ATTR` 0. `hashes.json` lists the matching
+`SERVTD_HASH`.
+
+The generated private keys are stored in `DIR/pki`. Never use them, or images
+signed with them, outside testing.
+
 ## Summary Flow
 
 1. Platform collaterals -> `collateral_*.json`
