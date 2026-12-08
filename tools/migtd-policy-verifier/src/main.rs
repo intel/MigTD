@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use policy::RawPolicyData;
+use policy::{RawPolicyData, VerifiedPolicy};
 use std::fs;
 
 /// MigTD Policy Verifier Tool
@@ -22,6 +22,11 @@ struct Args {
     /// Path to standalone signed servTD TCB mapping (JSON)
     #[arg(long)]
     servtd_tcb_mapping: String,
+
+    /// Require a SERVTD_INFO_HASH (hex, SERVTD_ATTR 0) to resolve in the mapping,
+    /// optionally to the given ISV SVN. May be repeated.
+    #[arg(long, value_name = "HASH[=SVN]")]
+    expect_servtd_info_hash: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -38,25 +43,50 @@ fn main() -> Result<()> {
         )
     })?;
 
-    verify_policy(&policy_bytes, &cert_chain_bytes, &mapping_bytes)
+    let verified = verify_policy(&policy_bytes, &cert_chain_bytes, &mapping_bytes)
         .map_err(|e| anyhow::anyhow!("Policy verification failed: {e:?}"))?;
 
     println!("Policy, standalone TCB mapping, and signer chains verified successfully.");
 
+    for expectation in &args.expect_servtd_info_hash {
+        let isvsvn = check_expectation(&verified, expectation)?;
+        println!("{expectation}: resolved to isvsvn {isvsvn}");
+    }
+
     Ok(())
 }
 
-fn verify_policy(
-    policy_bytes: &[u8],
+fn check_expectation(verified: &VerifiedPolicy, expectation: &str) -> Result<u16> {
+    let (hash, svn) = match expectation.split_once('=') {
+        Some((hash, svn)) => (hash, Some(svn.parse::<u16>().context("invalid SVN")?)),
+        None => (expectation, None),
+    };
+    let hash = hex::decode(hash).with_context(|| format!("invalid hash {hash}"))?;
+    let lookup = verified
+        .servtd_lookup_by_servtd_info_hash(&hash, 0)
+        .ok_or_else(|| anyhow::anyhow!("{expectation}: not in the servTD TCB mapping"))?;
+    if let Some(svn) = svn {
+        anyhow::ensure!(
+            lookup.isvsvn == svn,
+            "{expectation}: mapping assigns isvsvn {}",
+            lookup.isvsvn
+        );
+    }
+    Ok(lookup.isvsvn)
+}
+
+fn verify_policy<'a>(
+    policy_bytes: &'a [u8],
     cert_chain_bytes: &[u8],
     mapping_bytes: &[u8],
-) -> Result<(), policy::PolicyError> {
+) -> Result<VerifiedPolicy<'a>, policy::PolicyError> {
     // Match firmware rejection of legacy embedded mapping fields.
     policy::extract_canonical_policy_data_bytes(policy_bytes)?;
     let raw = RawPolicyData::deserialize_from_json(policy_bytes)?;
     let mut verified = raw.verify(cert_chain_bytes)?;
     verified.attach_verified_json_mapping(mapping_bytes, cert_chain_bytes)?;
-    verified.verify_signer_chains_not_revoked(verified.servtd_crl.as_bytes())
+    verified.verify_signer_chains_not_revoked(verified.servtd_crl.as_bytes())?;
+    Ok(verified)
 }
 
 #[cfg(test)]
@@ -91,13 +121,29 @@ mod tests {
     }
 
     #[test]
+    fn checks_expected_servtd_info_hashes() {
+        let input = serde_json::to_vec(&policy_json(fixtures::EMPTY_CRL)).unwrap();
+        let verified =
+            verify_policy(&input, fixtures::POLICY_CHAIN, fixtures::SIGNED_MAPPING).unwrap();
+        let one = "11".repeat(48);
+        assert_eq!(check_expectation(&verified, &one).unwrap(), 2);
+        assert_eq!(
+            check_expectation(&verified, &format!("{one}=2")).unwrap(),
+            2
+        );
+        assert!(check_expectation(&verified, &format!("{one}=1")).is_err());
+        assert!(check_expectation(&verified, &"22".repeat(48)).is_err());
+        assert!(check_expectation(&verified, "zz").is_err());
+    }
+
+    #[test]
     fn global_entry_uses_one_tcb_form() {
         let date = json!({"tcbDate": {"operation": "greater-or-equal", "reference": "self"}});
         let verify = |global: Value| {
             let mut policy = policy_json(fixtures::EMPTY_CRL);
             policy["policyData"]["policy"] = json!([{ "global": global }]);
             let input = serde_json::to_vec(&policy).unwrap();
-            verify_policy(&input, fixtures::POLICY_CHAIN, fixtures::SIGNED_MAPPING)
+            verify_policy(&input, fixtures::POLICY_CHAIN, fixtures::SIGNED_MAPPING).map(|_| ())
         };
 
         verify(json!({"tcb": date})).unwrap();
