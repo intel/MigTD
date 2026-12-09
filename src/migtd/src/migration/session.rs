@@ -5,6 +5,8 @@
 #[cfg(feature = "policy_v2")]
 use crate::migration::pre_session_data::pre_session_data_exchange;
 use crate::migration::servtd_ext::verify_servtd_attr;
+#[cfg(feature = "main")]
+use crate::migration::servtd_ext::write_approved_servtd_attr;
 #[cfg(feature = "policy_v2")]
 use crate::migration::servtd_ext::write_approved_servtd_ext_hash;
 #[cfg(all(not(feature = "spdm_attestation"), feature = "policy_v2"))]
@@ -1124,6 +1126,11 @@ async fn migration_dst_exchange_msk(
 
 #[cfg(feature = "main")]
 pub async fn exchange_msk(info: &MigrationInformation) -> Result<()> {
+    write_approved_servtd_attr().map_err(|e| {
+        log::error!(migration_request_id = info.mig_info.mig_request_id; "exchange_msk: write_approved_servtd_attr error: {:?}\n", e);
+        e
+    })?;
+
     #[allow(unused_mut)]
     let mut transport = setup_transport(
         info.mig_info.mig_request_id,
