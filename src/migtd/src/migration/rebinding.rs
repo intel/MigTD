@@ -19,6 +19,15 @@ use crate::migration::servtd_ext::get_servtd_ext_from_cert;
 use crate::migration::servtd_ext::read_servtd_ext;
 #[cfg(all(not(feature = "spdm_attestation"), feature = "policy_v2"))]
 use crate::migration::servtd_ext::rebinding_new_servtd_ext;
+#[cfg(any(
+    not(feature = "spdm_attestation"),
+    all(
+        feature = "spdm_attestation",
+        feature = "policy_v2",
+        feature = "vmcall-raw"
+    )
+))]
+use crate::migration::servtd_ext::write_approved_servtd_attr;
 use crate::migration::servtd_ext::EXPECTED_SERVTD_ATTR;
 use crate::migration::transport::*;
 #[cfg(all(
@@ -96,6 +105,14 @@ pub async fn start_rebinding(
     data: &mut Vec<u8>,
 ) -> Result<(), MigrationResult> {
     let mig_info = &info.mig_info;
+
+    write_approved_servtd_attr().map_err(|e| {
+        log::error!(
+            "start_rebinding: write_approved_servtd_attr error: {:?}\n",
+            e
+        );
+        e
+    })?;
 
     let transport = setup_transport(
         mig_info.mig_request_id,
