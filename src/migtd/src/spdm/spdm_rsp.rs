@@ -6,9 +6,7 @@ use crate::mig_policy;
 #[cfg(feature = "policy_v2")]
 use crate::migration::pre_session_data::local_peer_data;
 #[cfg(all(feature = "main", feature = "policy_v2", feature = "vmcall-raw"))]
-use crate::migration::rebinding::{
-    write_expected_servtd_rebind_attr, write_rebinding_session_token,
-};
+use crate::migration::rebinding::write_rebinding_session_token;
 use crate::migration::servtd_ext::read_servtd_ext;
 #[cfg(all(feature = "main", feature = "policy_v2", feature = "vmcall-raw"))]
 use crate::migration::servtd_ext::rebinding_new_servtd_ext;
@@ -1338,7 +1336,6 @@ pub fn handle_exchange_rebind_info_req(
 
     write_rebinding_session_token(&token[..])?;
     write_approved_servtd_ext_hash(&servtd_ext.calculate_approved_servtd_ext_hash()?)?;
-    write_expected_servtd_rebind_attr()?;
 
     let mut writer = Writer::init(vendor_defined_rsp_payload);
     let mut cnt = 0;
