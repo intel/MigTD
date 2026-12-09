@@ -24,3 +24,11 @@ popd
     ```
     ./target/debug/migtd-policy-verifier --policy <path/to/policy_v2_signed.json> --cert-chain <path/to/policy_issuer_chain.pem> --servtd-tcb-mapping <path/to/tcb_mapping_signed.json>
     ```
+
+- Also require image hashes to resolve in the mapping, optionally to a given ISV SVN.
+  The hashes are looked up with `--servtd-attr` (default 0), the `SERVTD_ATTR` that
+  `migtd-hash --policy-v2` masked them with:
+    ```
+    ./target/debug/migtd-policy-verifier --policy <policy> --cert-chain <chain> --servtd-tcb-mapping <mapping> \
+      [--servtd-attr <attr>] --expect-servtd-info-hash <hash>=<isvsvn> [--expect-servtd-info-hash <hash>]...
+    ```
