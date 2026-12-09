@@ -28,7 +28,6 @@ use crate::migration::servtd_ext::rebinding_new_servtd_ext;
     )
 ))]
 use crate::migration::servtd_ext::write_approved_servtd_attr;
-use crate::migration::servtd_ext::EXPECTED_SERVTD_ATTR;
 use crate::migration::transport::*;
 #[cfg(all(
     feature = "spdm_attestation",
@@ -51,8 +50,6 @@ pub use tdx_tdcall::tdx::TargetTdUuid;
 /// Rebind session token held by the Service TD. This field is written by the ServiceTD
 /// executing TDG.VM.WR.
 pub const TDCS_FIELD_SERVTD_REBIND_ACCEPT_TOKEN: u64 = 0x191000030000021E;
-/// The intended SERVTD_ATTR for the Service TD about to be bound to the TD.
-pub const TDCS_FIELD_SERVTD_REBIND_ATTR: u64 = 0x1910000300000222;
 const TDCS_FIELD_WRITE_MASK: u64 = u64::MAX;
 
 #[cfg(not(feature = "spdm_attestation"))]
@@ -465,7 +462,6 @@ async fn rebinding_new_prepare(
     // The TLS session is established; we can now extract servtd_ext from the peer certificates.
     let mut servtd_ext = get_servtd_ext_from_cert(&ratls_server.peer_certs())?;
     write_rebinding_session_token(&rebind_token.token)?;
-    write_expected_servtd_rebind_attr()?;
     servtd_ext.cur_servtd_info_hash.fill(0);
     servtd_ext.cur_servtd_attr.fill(0);
     write_approved_servtd_ext_hash(&servtd_ext.calculate_approved_servtd_ext_hash()?)?;
@@ -487,25 +483,6 @@ pub fn write_rebinding_session_token(rebind_token: &[u8]) -> Result<(), Migratio
             TDCS_FIELD_WRITE_MASK,
         )?;
     }
-
-    Ok(())
-}
-
-/// Write this MigTD's own `EXPECTED_SERVTD_ATTR` as the attribute of the new
-/// binding. MigTD-old may be built with another mask, so its `CUR_ATTR` must not
-/// decide how this TD is bound; the new MigTD later requires
-/// `CURR_SERVTD_ATTR == EXPECTED_SERVTD_ATTR`.
-pub fn write_expected_servtd_rebind_attr() -> Result<(), MigrationResult> {
-    write_servtd_rebind_attr(&EXPECTED_SERVTD_ATTR.to_le_bytes())
-}
-
-pub fn write_servtd_rebind_attr(servtd_attr: &[u8]) -> Result<(), MigrationResult> {
-    if servtd_attr.len() != 8 {
-        return Err(MigrationResult::InvalidParameter);
-    }
-
-    let elem = u64::from_le_bytes(servtd_attr.try_into().unwrap());
-    tdcall_vm_write(TDCS_FIELD_SERVTD_REBIND_ATTR, elem, TDCS_FIELD_WRITE_MASK)?;
 
     Ok(())
 }

@@ -22,8 +22,8 @@ pub const TDCS_FIELD_SERVTD_ATTR: u64 = 0x1910000300000202;
 /// Hash of SERVTD_EXT that the new Service TD 0 (i.e., rebound Service TD or MigTD on the
 /// destination platform) believes is the SERVTD_EXT for this TD.
 pub const TDCS_FIELD_SERVTD_ACCEPT_SERVTD_EXT_HASH: u64 = 0x1910000300000214;
-/// SERVTD_ATTR approved by this MigTD, written via TDG.VM.WR to its own TDCS.
-/// Same FIELD_ID as SERVTD_REBIND_ATTR in the current TDX Module ABI tables.
+/// The intended SERVTD_ATTR for the Service TD about to be bound to the TD
+/// (formerly SERVTD_REBIND_ATTR).
 pub const TDCS_FIELD_APPROVED_SERVTD_ATTR: u64 = 0x1910000300000222;
 const TDCS_FIELD_WRITE_MASK: u64 = u64::MAX;
 
@@ -247,7 +247,8 @@ pub fn get_servtd_ext_from_cert(certs: &Option<Vec<&[u8]>>) -> Result<ServtdExt,
 
 /// Write the hardcoded `EXPECTED_SERVTD_ATTR` to APPROVED_SERVTD_ATTR.
 ///
-/// MigTD must call this before any TDG.SERVTD.* call.
+/// MigTD must call this before any TDG.SERVTD.* call. The peer MigTD may be
+/// built with another mask, so its attribute must never be written here.
 pub fn write_approved_servtd_attr() -> Result<(), MigrationResult> {
     tdcall_vm_write(
         TDCS_FIELD_APPROVED_SERVTD_ATTR,
