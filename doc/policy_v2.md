@@ -129,7 +129,10 @@ enrolls the file.
 - The payload is a CoRIM (`#6.501`) holding CoMID tags (`#6.506`). Each
   authorized release adds a `reference-triple` and a
   `conditional-endorsement-series` triple in the environment
-  `class = {vendor "Intel", model "TDX"}`, `instance = #6.560("migration-td")`.
+  `class = {vendor "Intel", model "TDX"}`. Generated software-release mappings
+  omit `instance`; imported mappings may include it. MigTD does not require
+  or forbid an instance identifier. A reference and its CES condition must
+  still have equal environments, including any instance value.
   The measurement is `mval.digests[0]` = the 48-byte servTD info hash. The
   series record selects that digest and adds `mval.svn` = the exact `isvsvn`.
 - A non-zero `SERVTD_ATTR` mask is carried as `mval.raw-value` (key 4) of the
