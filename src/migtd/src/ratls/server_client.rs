@@ -38,10 +38,11 @@ pub fn server<T: AsyncRead + AsyncWrite + Unpin>(stream: T) -> Result<SecureChan
     let certs = vec![certs];
 
     // Server verifies certificate of client
-    let config = TlsConfig::new(certs, signing_key, verify_client_cert, quote).map_err(|e| {
-        log::error!("server TlsConfig::new() failed with error {:?}\n", e);
-        e
-    })?;
+    let config =
+        TlsConfig::new(certs, signing_key, verify_client_cert, quote.quote).map_err(|e| {
+            log::error!("server TlsConfig::new() failed with error {:?}\n", e);
+            e
+        })?;
 
     config.tls_server(stream).map_err(|e| {
         log::error!("server tls_server() failed with error {:?}\n", e);
@@ -62,7 +63,7 @@ pub fn server<T: AsyncRead + AsyncWrite + Unpin>(
         );
         e
     })?;
-    let (certs, _quote) = create_certificate_for_server(&signing_key, servtd_ext).map_err(|e| {
+    let (certs, quote) = create_certificate_for_server(&signing_key, servtd_ext).map_err(|e| {
         log::error!("server policy_v2 gen_cert() failed with error {:?}\n", e);
         e
     })?;
@@ -72,7 +73,7 @@ pub fn server<T: AsyncRead + AsyncWrite + Unpin>(
     let config = TlsConfig::new(
         certs,
         signing_key,
-        move |cert, quote| verify_client_cert(cert, quote),
+        migration_cert_verifier(false, quote.local_evidence),
         peer_data,
     )
     .map_err(|e| {
@@ -101,10 +102,11 @@ pub fn client<T: AsyncRead + AsyncWrite + Unpin>(stream: T) -> Result<SecureChan
     let certs = vec![certs];
 
     // Client verifies certificate of server
-    let config = TlsConfig::new(certs, signing_key, verify_server_cert, quote).map_err(|e| {
-        log::error!("client TlsConfig::new() failed with error {:?}\n", e);
-        e
-    })?;
+    let config =
+        TlsConfig::new(certs, signing_key, verify_server_cert, quote.quote).map_err(|e| {
+            log::error!("client TlsConfig::new() failed with error {:?}\n", e);
+            e
+        })?;
     config.tls_client(stream).map_err(|e| {
         log::error!(
             "server_client client(): Failure in tls_client() error: {:?}\n",
@@ -127,21 +129,26 @@ pub fn client<T: AsyncRead + AsyncWrite + Unpin>(
         );
         e
     })?;
-    let (certs, _quote) = create_certificate_for_client(&signing_key, servtd_ext).map_err(|e| {
+    let (certs, quote) = create_certificate_for_client(&signing_key, servtd_ext).map_err(|e| {
         log::error!("client policy_v2 gen_cert() failed with error {:?}\n", e);
         e
     })?;
     let certs = vec![certs];
 
     // Client verifies certificate of server
-    let config =
-        TlsConfig::new(certs, signing_key, verify_server_cert, peer_data).map_err(|e| {
-            log::error!(
-                "client policy_v2 TlsConfig::new() failed with error {:?}\n",
-                e
-            );
+    let config = TlsConfig::new(
+        certs,
+        signing_key,
+        migration_cert_verifier(true, quote.local_evidence),
+        peer_data,
+    )
+    .map_err(|e| {
+        log::error!(
+            "client policy_v2 TlsConfig::new() failed with error {:?}\n",
             e
-        })?;
+        );
+        e
+    })?;
     config.tls_client(stream).map_err(|e| {
         log::error!("client policy_v2 tls_client() failed with error {:?}\n", e);
         e.into()
@@ -163,14 +170,19 @@ pub fn server_rebinding<T: AsyncRead + AsyncWrite + Unpin>(stream: T) -> Result<
         e
     })?;
 
-    let config = TlsConfig::new(vec![cert], signing_key, verify_rebinding_old_cert, quote)
-        .map_err(|e| {
-            log::error!(
-                "server rebinding TlsConfig::new() failed with error {:?}\n",
-                e
-            );
+    let config = TlsConfig::new(
+        vec![cert],
+        signing_key,
+        verify_rebinding_old_cert,
+        quote.quote,
+    )
+    .map_err(|e| {
+        log::error!(
+            "server rebinding TlsConfig::new() failed with error {:?}\n",
             e
-        })?;
+        );
+        e
+    })?;
     config.tls_server(stream).map_err(|e| {
         log::error!("server rebinding tls_server() failed with error {:?}\n", e);
         e.into()
@@ -229,14 +241,19 @@ pub fn client_rebinding<T: AsyncRead + AsyncWrite + Unpin>(
             e
         })?;
 
-    let config = TlsConfig::new(vec![cert], signing_key, verify_rebinding_new_cert, quote)
-        .map_err(|e| {
-            log::error!(
-                "client rebinding TlsConfig::new() failed with error {:?}\n",
-                e
-            );
+    let config = TlsConfig::new(
+        vec![cert],
+        signing_key,
+        verify_rebinding_new_cert,
+        quote.quote,
+    )
+    .map_err(|e| {
+        log::error!(
+            "client rebinding TlsConfig::new() failed with error {:?}\n",
             e
-        })?;
+        );
+        e
+    })?;
     config.tls_client(stream).map_err(|e| {
         log::error!("client rebinding tls_client() failed with error {:?}\n", e);
         e.into()
@@ -287,13 +304,27 @@ fn prepare_report_data(public_key: &[u8]) -> Result<[u8; 64]> {
     Ok(additional_data)
 }
 
-fn gen_quote(public_key: &[u8]) -> Result<Vec<u8>> {
+struct GeneratedQuote {
+    quote: Vec<u8>,
+    #[cfg(feature = "policy_v2")]
+    local_evidence: Option<crate::mig_policy::LocalTcbEvidence>,
+}
+
+fn gen_quote(public_key: &[u8]) -> Result<GeneratedQuote> {
     let additional_data = prepare_report_data(public_key)?;
 
     let (quote, report) = crate::quote::get_quote_with_retry(&additional_data).map_err(|e| {
         log::error!("get_quote_with_retry failed: {:?}\n", e);
         RatlsError::GetQuote
     })?;
+    #[cfg(all(feature = "policy_v2", not(feature = "test_disable_ra_and_accept_all")))]
+    let local_evidence = Some(
+        crate::mig_policy::verify_local_tcb_evidence(&quote, &report).map_err(|e| {
+            log::error!("Local quote verification failed: {e:?}\n");
+            RatlsError::VerifyQuote
+        })?,
+    );
+    #[cfg(any(not(feature = "policy_v2"), feature = "test_disable_ra_and_accept_all"))]
     crate::quote::verify_local_quote(&quote, &report).map_err(|e| {
         log::error!(
             "Local quote does not match the generated TD report: {:?}\n",
@@ -302,7 +333,13 @@ fn gen_quote(public_key: &[u8]) -> Result<Vec<u8>> {
         RatlsError::VerifyQuote
     })?;
 
-    Ok(quote)
+    Ok(GeneratedQuote {
+        quote,
+        #[cfg(all(feature = "policy_v2", not(feature = "test_disable_ra_and_accept_all")))]
+        local_evidence,
+        #[cfg(all(feature = "policy_v2", feature = "test_disable_ra_and_accept_all"))]
+        local_evidence: None,
+    })
 }
 
 pub fn gen_tdreport(public_key: &[u8]) -> Result<TdxReport> {
@@ -318,7 +355,7 @@ pub fn gen_tdreport(public_key: &[u8]) -> Result<TdxReport> {
 fn create_quote_certificate(
     signing_key: &EcdsaPk,
     servtd_ext: Option<&ServtdExt>,
-) -> Result<(Vec<u8>, Vec<u8>)> {
+) -> Result<(Vec<u8>, GeneratedQuote)> {
     let pub_key = signing_key.public_key().map_err(|e| {
         log::error!(
             "gen_cert signing_key.public_key() failed with error {:?}\n",
@@ -353,7 +390,7 @@ fn create_quote_certificate(
             Extension::new(
                 EXTNID_MIGTD_QUOTE_REPORT,
                 Some(false),
-                Some(quote.as_slice()),
+                Some(quote.quote.as_slice()),
             )
             .map_err(|e| {
                 log::error!(
@@ -427,7 +464,7 @@ fn create_quote_certificate(
 fn create_certificate_for_server(
     signing_key: &EcdsaPk,
     #[cfg(feature = "policy_v2")] servtd_ext: &ServtdExt,
-) -> Result<(Vec<u8>, Vec<u8>)> {
+) -> Result<(Vec<u8>, GeneratedQuote)> {
     #[cfg(feature = "policy_v2")]
     let servtd_ext = Some(servtd_ext);
     #[cfg(not(feature = "policy_v2"))]
@@ -439,14 +476,14 @@ fn create_certificate_for_server(
 fn create_certificate_for_rebinding_old(
     signing_key: &EcdsaPk,
     servtd_ext: &ServtdExt,
-) -> Result<(Vec<u8>, Vec<u8>)> {
+) -> Result<(Vec<u8>, GeneratedQuote)> {
     create_quote_certificate(signing_key, Some(servtd_ext))
 }
 
 fn create_certificate_for_client(
     signing_key: &EcdsaPk,
     #[cfg(feature = "policy_v2")] servtd_ext: &ServtdExt,
-) -> Result<(Vec<u8>, Vec<u8>)> {
+) -> Result<(Vec<u8>, GeneratedQuote)> {
     #[cfg(feature = "policy_v2")]
     let servtd_ext = Some(servtd_ext);
     #[cfg(not(feature = "policy_v2"))]
@@ -809,10 +846,24 @@ fn create_key_usage() -> Result<Vec<u8>> {
         })?)
 }
 
+#[cfg(feature = "policy_v2")]
+fn migration_cert_verifier(
+    is_client: bool,
+    local_evidence: Option<crate::mig_policy::LocalTcbEvidence>,
+) -> impl Fn(&[u8], &[u8]) -> core::result::Result<(), CryptoError> + Send + Sync {
+    let local_evidence = spin::Mutex::new(local_evidence);
+    move |cert, peer_data| {
+        let evidence = local_evidence.lock().take();
+        verify_peer_cert(is_client, cert, peer_data, evidence)
+    }
+}
+
+#[cfg(not(feature = "policy_v2"))]
 fn verify_server_cert(cert: &[u8], quote: &[u8]) -> core::result::Result<(), CryptoError> {
     verify_peer_cert(true, cert, quote)
 }
 
+#[cfg(not(feature = "policy_v2"))]
 fn verify_client_cert(cert: &[u8], quote: &[u8]) -> core::result::Result<(), CryptoError> {
     verify_peer_cert(false, cert, quote)
 }
@@ -939,7 +990,10 @@ mod verify {
         is_client: bool,
         cert: &[u8],
         peer_data: &[u8],
+        local_evidence: Option<mig_policy::LocalTcbEvidence>,
     ) -> core::result::Result<(), CryptoError> {
+        let local_evidence = local_evidence
+            .ok_or_else(|| CryptoError::TlsVerifyPeerCert(MUTUAL_ATTESTATION_ERROR.to_string()))?;
         let cert = Certificate::from_der(cert).map_err(|_| {
             log::error!("Failed to parse certificate from DER.\n");
             CryptoError::ParseCertificate
@@ -984,13 +1038,21 @@ mod verify {
         // MigTD-src acts as TLS client. Source authentication also validates
         // initial/current TCB continuity using the authenticated SERVTD_EXT.
         let policy_check_result = if is_client {
-            mig_policy::authenticate_remote(true, quote_report, peer_data, event_log, servtd_ext)
-        } else {
-            mig_policy::authenticate_migration_source(
+            mig_policy::authenticate_remote_with_evidence(
+                true,
                 quote_report,
                 peer_data,
                 event_log,
                 servtd_ext,
+                Some(local_evidence),
+            )
+        } else {
+            mig_policy::authenticate_migration_source_with_evidence(
+                quote_report,
+                peer_data,
+                event_log,
+                servtd_ext,
+                Some(local_evidence),
             )
         };
 
@@ -1287,6 +1349,7 @@ mod verify {
         _is_client: bool,
         cert: &[u8],
         _quote_local: &[u8],
+        #[cfg(feature = "policy_v2")] _local_evidence: Option<crate::mig_policy::LocalTcbEvidence>,
     ) -> core::result::Result<(), CryptoError> {
         let cert = Certificate::from_der(cert).map_err(|_| CryptoError::ParseCertificate)?;
 
@@ -1353,4 +1416,25 @@ pub(crate) fn find_extension<'a>(
             None
         }
     })
+}
+
+#[cfg(all(
+    test,
+    feature = "policy_v2",
+    not(feature = "test_disable_ra_and_accept_all")
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_local_evidence_fails_closed_for_both_roles() {
+        for is_client in [true, false] {
+            let verify = migration_cert_verifier(is_client, None);
+            assert!(matches!(
+                verify(b"peer certificate", b"peer data"),
+                Err(CryptoError::TlsVerifyPeerCert(message))
+                    if message == MUTUAL_ATTESTATION_ERROR
+            ));
+        }
+    }
 }

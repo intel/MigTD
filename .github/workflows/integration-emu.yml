@@ -50,6 +50,13 @@ jobs:
             test-command: "./migtdemu.sh --policy-v2 --policy-file ./config/AzCVMEmu/policy_v2_signed.json --policy-issuer-chain-file ./config/AzCVMEmu/policy_issuer_chain.pem --servtd-tcb-mapping-file ./config/AzCVMEmu/tcb_mapping_signed.json --mock-report --features igvm-attest --both --no-sudo --log-level info"
             artifact-name: "policy-v2-igvm-test-logs"
 
+          - test-name: "Policy v2 with Self Reference"
+            test-type: "policy-v2-self"
+            install-jq: 'true'
+            timeout-seconds: 900
+            test-command: "./migtdemu.sh --policy-v2 --policy-file ./target/emu-policy-v2-self.json --policy-issuer-chain-file ./config/AzCVMEmu/policy_issuer_chain.pem --servtd-tcb-mapping-file ./config/AzCVMEmu/tcb_mapping_signed.json --mock-report --both --no-sudo --log-level info"
+            artifact-name: "policy-v2-self-test-logs"
+
           - test-name: "Policy v2 Rebind (Skip RA)"
             test-type: "rebind-v2-skip-ra"
             install-jq: 'true'
@@ -178,6 +185,10 @@ jobs:
           echo "Building MigTD with AzCVMEmu and test features for emulation testing..."
           cargo build --features "AzCVMEmu,test_disable_ra_and_accept_all" --no-default-features
 
+      - name: Test TLS local evidence
+        if: matrix.test-type == 'policy-v2'
+        run: cargo test --locked -p crypto -p migtd --lib --features migtd/main,migtd/policy_v2
+
       - name: Test emulation artifact handling
         if: matrix.test-type == 'policy-v2'
         run: |
@@ -258,6 +269,13 @@ jobs:
             --output target/emu-corim-policy.json \
             "${identity_args[@]}"
 
+      - name: Prepare self-reference policy
+        if: matrix.test-type == 'policy-v2-self'
+        run: |
+          # Preserve the compact serialization of the signed TD Identity.
+          jq -c '.policyData.policy[0].global.tcb.tcbDate.reference = "self"' \
+            config/AzCVMEmu/policy_v2_signed.json > target/emu-policy-v2-self.json
+
       - name: Run test
         id: test_run
         run: |
@@ -289,8 +307,8 @@ jobs:
         run: |
           MIGTD_EMU_BINARY="$PWD/target/release/migtd" python3 sh_script/test_migtdemu_artifacts.py
 
-      - name: Check SPDM local quote reuse
-        if: startsWith(matrix.test-type, 'spdm-policy-v2')
+      - name: Check migration local quote reuse
+        if: startsWith(matrix.test-type, 'policy-v2') || startsWith(matrix.test-type, 'spdm-policy-v2')
         run: |
           for LOG in migtd_migration_source.log migtd_migration_destination.log; do
             COUNT=$(grep -ac "Quote generated successfully" "$LOG" || true)
