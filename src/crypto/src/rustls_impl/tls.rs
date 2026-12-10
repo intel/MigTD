@@ -4,6 +4,7 @@
 
 use core::time::Duration;
 
+use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -122,7 +123,7 @@ impl TlsConfig {
     pub fn new(
         certs_der: Vec<Vec<u8>>,
         signing_key: EcdsaPk,
-        verify_callback: fn(&[u8], &[u8]) -> core::result::Result<(), Error>,
+        verify_callback: impl Fn(&[u8], &[u8]) -> Result<()> + Send + Sync + 'static,
         verify_callback_data: Vec<u8>,
     ) -> Result<Self> {
         let mut certs = Vec::new();
@@ -151,7 +152,7 @@ impl TlsConfig {
 
     pub fn set_verify_callback(
         &mut self,
-        cb: fn(&[u8], &[u8]) -> core::result::Result<(), Error>,
+        cb: impl Fn(&[u8], &[u8]) -> Result<()> + Send + Sync + 'static,
         data: Vec<u8>,
     ) -> Result<()> {
         self.verifier = Verifier::new(cb, data);
@@ -251,18 +252,31 @@ impl ResolvesClientCert for Resolver {
     }
 }
 
-#[derive(Debug)]
+type VerifyCallback = dyn Fn(&[u8], &[u8]) -> Result<()> + Send + Sync;
+
 pub(crate) struct Verifier {
     // Function `cb` takes peer's certificates as first parameter and
     // additional data required by `cb` to verify the certs as second
     // parameter.
-    cb: fn(&[u8], &[u8]) -> Result<()>,
+    cb: Box<VerifyCallback>,
     data: Vec<u8>,
 }
 
+impl core::fmt::Debug for Verifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Verifier").finish_non_exhaustive()
+    }
+}
+
 impl Verifier {
-    pub fn new(cb: fn(&[u8], &[u8]) -> Result<()>, data: Vec<u8>) -> Self {
-        Self { cb, data }
+    pub fn new(
+        cb: impl Fn(&[u8], &[u8]) -> Result<()> + Send + Sync + 'static,
+        data: Vec<u8>,
+    ) -> Self {
+        Self {
+            cb: Box::new(cb),
+            data,
+        }
     }
 }
 
@@ -1023,6 +1037,48 @@ impl TimeProvider for TlsTimeProvider {
                 sys_time::get_sys_time()? as u64,
                 0,
             )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificate_verifiers_keep_connection_local_state() {
+        let verifier = |reference: Vec<u8>| {
+            Verifier::new(
+                move |cert, peer_data| {
+                    if cert == reference && peer_data == b"peer data" {
+                        Ok(())
+                    } else {
+                        Err(Error::TlsVerifyPeerCert("wrong connection".into()))
+                    }
+                },
+                b"peer data".to_vec(),
+            )
+        };
+        let first = verifier(vec![1]);
+        let second = verifier(vec![2]);
+        let now = UnixTime::since_unix_epoch(Duration::ZERO);
+        let server_name = ServerName::try_from("localhost").unwrap();
+
+        for is_client in [true, false] {
+            let verify = |verifier: &Verifier, cert: &[u8]| {
+                let cert = CertificateDer::from(cert);
+                if is_client {
+                    verifier
+                        .verify_server_cert(&cert, &[], &server_name, &[], now)
+                        .is_ok()
+                } else {
+                    verifier.verify_client_cert(&cert, &[], now).is_ok()
+                }
+            };
+            assert!(verify(&first, &[1]));
+            assert!(verify(&second, &[2]));
+            assert!(!verify(&first, &[2]));
+            assert!(!verify(&second, &[1]));
         }
     }
 }

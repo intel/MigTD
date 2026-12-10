@@ -66,6 +66,7 @@ mod v2 {
     use crypto::{crl::get_crl_number, hash::digest_sha384, pem_cert_to_der, SHA384_DIGEST_SIZE};
     use lazy_static::lazy_static;
     use policy::*;
+    use ring::rand::{SecureRandom, SystemRandom};
     use spin::Once;
     use tdx_tdcall::tdreport::{tdcall_verify_report, TdInfo, TdxReport};
 
@@ -177,10 +178,7 @@ mod v2 {
 
     /// The caller must supply the TDREPORT generated locally for this quote request,
     /// never a peer-provided report.
-    #[cfg(all(
-        feature = "spdm_attestation",
-        not(feature = "test_disable_ra_and_accept_all")
-    ))]
+    #[cfg(not(feature = "test_disable_ra_and_accept_all"))]
     pub(crate) fn verify_local_tcb_evidence(
         quote: &[u8],
         report: &[u8],
@@ -195,12 +193,21 @@ mod v2 {
         })
     }
 
+    fn local_reference_report_data() -> Result<[u8; 64], PolicyError> {
+        let mut report_data = [0u8; 64];
+        SystemRandom::new()
+            .fill(&mut report_data)
+            .map_err(|_| PolicyError::Crypto)?;
+        Ok(report_data)
+    }
+
     /// Generate a fresh local TCB evaluation info on demand by creating a
     /// quote and verifying it against the policy collaterals.
     pub fn get_local_tcb_evaluation_info() -> Result<PolicyEvaluationInfo, PolicyError> {
         let policy = get_verified_policy().ok_or(PolicyError::InvalidParameter)?;
+        let report_data = local_reference_report_data()?;
         let (quote, report) =
-            crate::quote::get_quote_with_retry(&[0u8; 64]).map_err(|err| match err {
+            crate::quote::get_quote_with_retry(&report_data).map_err(|err| match err {
                 crate::quote::QuoteError::ReportGenerationFailed => PolicyError::GetTdxReport,
                 _ => PolicyError::QuoteGeneration,
             })?;
@@ -1140,6 +1147,28 @@ mod v2 {
     #[cfg(test)]
     mod evaluation_tests {
         use super::*;
+
+        #[test]
+        fn independent_reference_rejects_evidence_from_another_request() {
+            let first = local_reference_report_data().unwrap();
+            let second = local_reference_report_data().unwrap();
+            assert_ne!(first, second);
+
+            let mut report =
+                TdxReport::read_from_bytes(&[0; core::mem::size_of::<TdxReport>()]).unwrap();
+            let mut supplemental_data = vec![0; attestation::TD_VERIFIED_REPORT_SIZE];
+            supplemental_data[520..584].copy_from_slice(&first);
+            report.report_mac.report_data = first;
+            assert!(
+                crate::quote::verify_local_report(&supplemental_data, report.as_bytes()).is_ok()
+            );
+
+            report.report_mac.report_data = second;
+            assert!(matches!(
+                crate::quote::verify_local_report(&supplemental_data, report.as_bytes()),
+                Err(crate::quote::QuoteError::QuoteReportMismatch)
+            ));
+        }
 
         const ISSUER_CHAIN: &[u8] =
             include_bytes!("../../policy/test/policy_v2/cert_chain/policy_issuer_chain.pem");
