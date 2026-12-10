@@ -150,7 +150,7 @@ def generate(policy_path, mapping_path):
         crl = builder.sign(issuer_key, hashes.SHA384())
         (output / filename).write_bytes(crl.public_bytes(serialization.Encoding.PEM))
 
-    environment = {0: {1: "Intel", 2: "TDX"}, 1: cbor2.CBORTag(560, b"migration-td")}
+    environment = {0: {1: "Intel", 2: "TDX"}}
     references = []
     series = []
     for entry in mapping["svnMappings"]:
@@ -158,7 +158,7 @@ def generate(policy_path, mapping_path):
         digest = bytes.fromhex(measurements["servtdInfoHash"])
         if len(digest) != 48:
             raise ValueError("TCB mapping requires 48-byte hashes")
-        # Match the producer's existing algorithm-ID convention.
+        # Exercise digest-value lookup with a SHA-256 label on 48-byte test hashes.
         mval = {2: [[1, digest]]}
         # SERVTD_ATTR mask: raw-value (key 4), #6.560 of 8 little-endian bytes;
         # absent means 0.
