@@ -4,13 +4,12 @@
 
 #[cfg(feature = "policy_v2")]
 use crate::migration::pre_session_data::pre_session_data_exchange;
-use crate::migration::servtd_ext::verify_servtd_attr;
-#[cfg(feature = "main")]
-use crate::migration::servtd_ext::write_approved_servtd_attr;
 #[cfg(feature = "policy_v2")]
 use crate::migration::servtd_ext::write_approved_servtd_ext_hash;
 #[cfg(all(not(feature = "spdm_attestation"), feature = "policy_v2"))]
 use crate::migration::servtd_ext::{get_servtd_ext_from_cert, read_servtd_ext, ServtdExt};
+#[cfg(feature = "main")]
+use crate::migration::servtd_ext::{verify_servtd_attr, write_approved_servtd_attr};
 use crate::migration::transport::setup_transport;
 use crate::migration::transport::shutdown_transport;
 use crate::migration::transport::TransportType;
@@ -1004,6 +1003,14 @@ async fn migration_src_exchange_msk(
     };
     shutdown_result?;
 
+    verify_servtd_attr(
+        info.mig_info.binding_handle,
+        &info.mig_info.target_td_uuid,
+    )
+    .map_err(|e| {
+        log::error!(migration_request_id = info.mig_info.mig_request_id; "exchange_msk: verify_servtd_attr error: {:?}\n", e);
+        e
+    })?;
     let mig_ver = cal_mig_version(true, &exchange_information, &remote_information).map_err(|e| {
         log::error!(migration_request_id = info.mig_info.mig_request_id; "exchange_msk: cal_mig_version error: {:?}\n", e);
         e
@@ -1128,6 +1135,14 @@ async fn migration_dst_exchange_msk(
 pub async fn exchange_msk(info: &MigrationInformation) -> Result<()> {
     write_approved_servtd_attr().map_err(|e| {
         log::error!(migration_request_id = info.mig_info.mig_request_id; "exchange_msk: write_approved_servtd_attr error: {:?}\n", e);
+        e
+    })?;
+    verify_servtd_attr(
+        info.mig_info.binding_handle,
+        &info.mig_info.target_td_uuid,
+    )
+    .map_err(|e| {
+        log::error!(migration_request_id = info.mig_info.mig_request_id; "exchange_msk: verify_servtd_attr error: {:?}\n", e);
         e
     })?;
 
