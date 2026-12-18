@@ -19,6 +19,7 @@ GUEST_CID=3
 TELNET_PORT=9088
 INCOMING_PORT=6666
 PRE_BINDING="false"
+SERVTD_EXT="false"
 SERVTD_HASH=""
 SERVTD_ATTR=""
 SERVTD_ATTR_CONFIG="$(dirname "$(readlink -f "$0")")/../../config/servtd_attr.json"
@@ -37,6 +38,7 @@ Usage: $(basename "$0") [OPTION]...
   -r <root partition>       root partition for direct boot, default is /dev/vda1
   -t <src|dst>              Must set userTD type, src or dst
   -g [true|false]           Use pre-binding or not, default is "false"
+  -e [true|false]           Enable TD ATTRIBUTES[17] SERVTDEXT (servtd-ext=on), default is "false"
   -m [MigTD hash]           Hash of MigTD SERVTD_INFO_HASH, shall be provided if "-g" is true
   -A <servtd attr>          MigTD SERVTD_ATTR used for binding (decimal or 0x hex),
                             default is the value in config/servtd_attr.json
@@ -45,7 +47,7 @@ EOM
 }
 
 process_args() {
-    while getopts "i:k:b:o:p:q:a:r:t:g:m:A:h" option; do
+    while getopts "i:k:b:o:p:q:a:r:t:g:e:m:A:h" option; do
         case "${option}" in
             i) GUEST_IMG=$OPTARG;;
             k) KERNEL=$OPTARG;;
@@ -57,6 +59,7 @@ process_args() {
             r) ROOT_PARTITION=$OPTARG;;
             t) TD_TYPE=$OPTARG;;
             g) PRE_BINDING=$OPTARG;;
+            e) SERVTD_EXT=$OPTARG;;
             m) SERVTD_HASH=$OPTARG;;
             A) SERVTD_ATTR=$OPTARG;;
             h) usage
@@ -133,6 +136,13 @@ process_args() {
         esac
     fi
 
+    case ${SERVTD_EXT} in
+        "true"|"false") ;;
+        *)
+            error "Invalid SERVTD_EXT \"${SERVTD_EXT}\", must be [true|false]"
+            ;;
+    esac
+
     if [[ -z ${SERVTD_ATTR} ]]; then
         [[ -f ${SERVTD_ATTR_CONFIG} ]] || error "Specify the MigTD SERVTD_ATTR via option \"-A\""
         SERVTD_ATTR=$(sed -nE 's/^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"?[[:space:]]*([0-9A-Fa-fx]+)[[:space:]]*"?[[:space:]]*,?[[:space:]]*$/\1/p' "${SERVTD_ATTR_CONFIG}")
@@ -172,6 +182,10 @@ OBJ_SUBCOMMAND=" -object tdx-guest,id=tdx0,sept-ve-disable=on,debug=off"
         QEMU_CMD+=" -object memory-backend-ram,id=ram1,size=8G,private=on "
     else
         QEMU_CMD+=" -object memory-backend-memfd-private,id=ram1,size=8G "
+    fi
+
+    if [[ ${SERVTD_EXT} == "true" ]]; then
+        OBJ_SUBCOMMAND+=",servtd-ext=on"
     fi
 
     if [[ ${PRE_BINDING} == "true" ]]; then

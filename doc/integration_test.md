@@ -123,7 +123,9 @@ bash sh_script/build_policy_v2_test_images.sh -- --no-tdinfo \
 The images are written to `target/policy_v2_test/images` and their hashes to
 `target/policy_v2_test/hashes.json`. The hashes assume the TD fields in
 `config/servtd_info.json`. If the VMM sets different values, for example a
-non-default XFAM, pass them with `--manifest`. See
+non-default XFAM, pass them with `--manifest`. User TDs must also enable
+`ATTRIBUTES[17]` (`SERVTDEXT`), e.g. `sh_script/test/user-td.sh -e true`
+(`servtd-ext=on` in QEMU) or `pytest --servtd_ext`. See
 [policy_v2.md](policy_v2.md#test-images-for-migration-and-rebinding).
 
 The VMM must orchestrate the rebinding request. For each old/new MigTD, its

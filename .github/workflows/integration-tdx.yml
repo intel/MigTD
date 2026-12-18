@@ -61,27 +61,27 @@ jobs:
         run: cargo clean
 
       - name: Build Migration TD binary (policy v2 + TLS + Release)
-        run: cargo image --no-tdinfo --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json --root-ca config/Intel_SGX_Provisioning_Certification_RootCA_preproduction.cer
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo
       
       - name: Run Tests
         run: |
           pushd sh_script/test
-          sudo pytest -k "pre_migration"
+          sudo pytest -k "pre_migration" --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
           popd
       
       - name: Set Spdm Config
-        run: echo "SPDM_CONFIG=../../../config/spdm_config_policy_v2.json" >> "$GITHUB_ENV"
+        run: echo "SPDM_CONFIG=../../../config/spdm_config.json" >> "$GITHUB_ENV"
       
       - name: Clean Up
         run: cargo clean
 
       - name: Build Migration TD binary (policy v2 + SPDM + Release)
-        run: cargo image --no-tdinfo --features spdm_attestation --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo --features spdm_attestation
 
       - name: Run Tests - Test pre-binding
         run: |
           pushd sh_script/test
-          sudo pytest -k "pre_migration" 
+          sudo pytest -k "pre_migration" --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
           popd
 
   virtio_serial:
@@ -141,24 +141,26 @@ jobs:
         run: cargo clean
       
       - name: Build Migration TD binary (policy v2 + TLS + Release)
-        run: cargo image --no-tdinfo --no-default-features --features stack-guard,virtio-serial --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json --root-ca config/Intel_SGX_Provisioning_Certification_RootCA_preproduction.cer
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo --no-default-features --features stack-guard,virtio-serial
       
       - name: Run Tests
         run: |
+          SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --servtd_hash $(cargo hash --image $GITHUB_WORKSPACE/target/release/migtd.bin --policy-v2)
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
           popd
       
       - name: Clean Up
         run: cargo clean
       
       - name: Build Migration TD binary (policy v2 + TLS + Debug)
-        run: cargo image --no-tdinfo --no-default-features --features stack-guard,virtio-serial --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json --root-ca config/Intel_SGX_Provisioning_Certification_RootCA_preproduction.cer --debug
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo --no-default-features --features stack-guard,virtio-serial --debug
       
       - name: Run Tests
         run: |
+          SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --servtd_hash $(cargo hash --image $GITHUB_WORKSPACE/target/debug/migtd.bin --policy-v2) --target debug
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
           popd
 
       - name: Set Spdm Config
@@ -198,22 +200,24 @@ jobs:
         run: cargo clean
 
       - name: Build Migration TD binary (policy v2 + SPDM + Release)
-        run: cargo image --no-tdinfo --no-default-features --features stack-guard,virtio-serial,spdm_attestation --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo --no-default-features --features stack-guard,virtio-serial,spdm_attestation
 
       - name: Run Tests
         run: |
+          SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --servtd_hash $(cargo hash --image $GITHUB_WORKSPACE/target/release/migtd.bin --policy-v2)
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
           popd
 
       - name: Clean Up
         run: cargo clean
 
       - name: Build Migration TD binary (policy v2 + SPDM + Debug)
-        run: cargo image --no-tdinfo --no-default-features --features stack-guard,virtio-serial,spdm_attestation --policy-v2 --policy config/templates/policy_v2_signed.json --policy-issuer-chain config/templates/policy_issuer_chain.pem --servtd-tcb-mapping config/templates/tcb_mapping_signed.json --debug
+        run: bash sh_script/build_policy_v2_test_images.sh --variants ra -- --no-tdinfo --no-default-features --features stack-guard,virtio-serial,spdm_attestation --debug
 
       - name: Run Tests
         run: |
+          SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --servtd_hash $(cargo hash --image $GITHUB_WORKSPACE/target/debug/migtd.bin --policy-v2) --target debug
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
           popd
