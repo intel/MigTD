@@ -21,6 +21,8 @@ def pytest_addoption(parser):
     parser.addoption("--device_type", action="store", default="vsock", help="Device type vsock/serial")
     parser.addoption("--servtd_hash", action="store", default="", help="SERVTD_INFO_HASH of MigTD image")
     parser.addoption("--cycle_num", action="store", default=1, help="Number of test cycles")
+    parser.addoption("--servtd_ext", action="store_true", default=False, help="Enable TD ATTRIBUTES[17] SERVTDEXT (servtd-ext=on) on user TDs")
+    parser.addoption("--migtd_img", action="store", default="", help="Path to MigTD image (overrides target/{release,debug}/migtd.bin)")
 
 @pytest.fixture()
 def target(request):
@@ -37,6 +39,14 @@ def servtd_hash(request):
 @pytest.fixture()
 def cycle_num(request):
     return int(request.config.getoption("--cycle_num"))
+
+@pytest.fixture()
+def servtd_ext(request):
+    return request.config.getoption("--servtd_ext")
+
+@pytest.fixture()
+def migtd_img(request):
+    return request.config.getoption("--migtd_img")
 
 @contextmanager
 def migtd_context():
@@ -165,10 +175,12 @@ class MigtdTest:
         time.sleep(1)
         
     # type has src dst
-    def start_user_td(self, is_pre_binding=False, type=None, hash=None):
+    def start_user_td(self, is_pre_binding=False, type=None, hash=None, servtd_ext=False):
         command = f"sudo bash {self.user_td_script} -q {self.qemu} -i {self.guest_img} -b grub -o {self.user_td_bios_img} -t {type}"
         if is_pre_binding:
             command += f" -g true -m {hash}"
+        if servtd_ext:
+            command += " -e true"
         """
         Start user td
         """
