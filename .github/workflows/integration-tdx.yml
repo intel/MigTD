@@ -66,7 +66,7 @@ jobs:
       - name: Run Tests
         run: |
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
+          sudo pytest -k "pre_migration" --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
           popd
       
       - name: Set Spdm Config
@@ -81,7 +81,7 @@ jobs:
       - name: Run Tests - Test pre-binding
         run: |
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
+          sudo pytest -k "pre_migration" --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_ext
           popd
 
   virtio_serial:
@@ -147,7 +147,7 @@ jobs:
         run: |
           SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
           popd
       
       - name: Clean Up
@@ -160,7 +160,7 @@ jobs:
         run: |
           SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
           popd
 
       - name: Set Spdm Config
@@ -206,7 +206,7 @@ jobs:
         run: |
           SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext
           popd
 
       - name: Clean Up
@@ -219,5 +219,5 @@ jobs:
         run: |
           SERVTD_HASH=$(jq -r '.[] | select(.image == "images/ra/migtd_old.bin") | .servtdInfoHash' "$GITHUB_WORKSPACE/target/policy_v2_test/hashes.json")
           pushd sh_script/test
-          sudo pytest -k "pre_migration" --device_type serial --migtd_img "$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
+          sudo pytest -k "pre_migration" --device_type serial --migtd_img="$GITHUB_WORKSPACE/target/policy_v2_test/images/ra/migtd_old.bin" --servtd_hash "$SERVTD_HASH" --servtd_ext --target debug
           popd
