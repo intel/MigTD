@@ -240,6 +240,8 @@ new_mapping | jq '.svnMappings = [{isvsvn: 1, tdMeasurements: {servtdInfoHash: (
     >"$BOOTSTRAP/tcb_mapping.json"
 sign_mapping "$BOOTSTRAP/tcb_mapping.json" "$BOOTSTRAP/tcb_mapping_signed.json"
 build_images "$BOOTSTRAP/tcb_mapping_signed.json" "$BOOTSTRAP"
+# cargo image regenerates td-layout, which migtd-hash uses to find the CFV.
+cargo build -p migtd-hash
 
 log "Signing the TCB mapping"
 new_mapping >"$POL/tcb_mapping.json"
