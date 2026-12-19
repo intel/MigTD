@@ -1734,27 +1734,8 @@ mod test {
         }
 
         #[test]
-        fn test_parse_get_td_report_full() {
+        fn test_parse_get_td_report_request_id() {
             let request_id: u64 = 0xBB00_0000_0000_0002;
-            let mut payload = vec![0u8; size_of::<ReportInfo>()];
-            payload[0..8].copy_from_slice(&request_id.to_le_bytes());
-            payload[8..72].fill(0xCC);
-            let buf = build_request_buffer(3, &payload);
-            let mut pending = None;
-            let result = parse_request(&buf, HDR_LEN, &mut pending);
-            match result {
-                Poll::Ready(Ok(WaitForRequestResponse::GetTdReport(info))) => {
-                    assert_eq!(info.mig_request_id, request_id);
-                    assert_eq!(info.reportdata[0], 0xCC);
-                }
-                _ => panic!("Expected GetTdReport, got unexpected variant"),
-            }
-            cleanup_request(request_id);
-        }
-
-        #[test]
-        fn test_parse_get_td_report_request_id_only() {
-            let request_id: u64 = 0xCC00_0000_0000_0003;
             let payload = request_id.to_le_bytes();
             let buf = build_request_buffer(3, &payload);
             let mut pending = None;
@@ -1762,23 +1743,67 @@ mod test {
             match result {
                 Poll::Ready(Ok(WaitForRequestResponse::GetTdReport(info))) => {
                     assert_eq!(info.mig_request_id, request_id);
-                    assert_eq!(info.reportdata, [0u8; 64]);
                 }
-                _ => panic!("Expected GetTdReport with zero reportdata, got unexpected variant"),
+                _ => panic!("Expected GetTdReport, got unexpected variant"),
             }
+            assert!(pending.is_none());
             cleanup_request(request_id);
         }
 
         #[test]
+        fn test_parse_get_td_report_legacy_report_data_rejected() {
+            assert_eq!(size_of::<ReportInfo>(), size_of::<u64>());
+            let request_id: u64 = 0xCC00_0000_0000_0003;
+            for report_data_byte in [0x00, 0x5a, 0xff] {
+                let mut payload = vec![report_data_byte; 72];
+                payload[0..8].copy_from_slice(&request_id.to_le_bytes());
+                let buf = build_request_buffer(3, &payload);
+                let mut pending = None;
+                let result = parse_request(&buf, HDR_LEN, &mut pending);
+                assert!(matches!(
+                    result,
+                    Poll::Ready(Err(MigrationResult::InvalidParameter))
+                ));
+                assert_eq!(
+                    pending,
+                    Some((request_id, MigrationResult::InvalidParameter))
+                );
+            }
+        }
+
+        #[test]
         fn test_parse_get_td_report_wrong_size_rejected() {
-            // 16 bytes is neither 8 nor 72 → read_from_bytes rejects
-            let buf = build_request_buffer(3, &[0u8; 16]);
-            let mut pending = None;
-            let result = parse_request(&buf, HDR_LEN, &mut pending);
-            assert!(matches!(
-                result,
-                Poll::Ready(Err(MigrationResult::InvalidParameter))
-            ));
+            for payload_size in 0..=80 {
+                if payload_size == 8 {
+                    continue;
+                }
+                let buf = build_request_buffer(3, &vec![0u8; payload_size]);
+                let mut pending = None;
+                let result = parse_request(&buf, HDR_LEN, &mut pending);
+                assert!(matches!(
+                    result,
+                    Poll::Ready(Err(MigrationResult::InvalidParameter))
+                ));
+            }
+        }
+
+        #[test]
+        fn test_parse_get_td_report_truncated_declared_payload_rejected() {
+            for data_length in [8, 72] {
+                for payload_size in 0..data_length as usize {
+                    let payload = vec![0u8; payload_size];
+                    assert!(matches!(
+                        ReportInfo::read_from_bytes(data_length, &payload),
+                        Err(MigrationResult::InvalidParameter)
+                    ));
+                    let buf = build_raw_buffer(0x0301, data_length, &payload);
+                    let mut pending = None;
+                    assert!(matches!(
+                        parse_request(&buf, HDR_LEN, &mut pending),
+                        Poll::Ready(Err(MigrationResult::InvalidParameter))
+                    ));
+                }
+            }
         }
 
         #[test]
