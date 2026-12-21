@@ -69,14 +69,15 @@ pub fn get_event_log_mut() -> Option<&'static mut [u8]> {
 
 pub fn get_event_log() -> Option<&'static [u8]> {
     let raw = get_ccel().and_then(event_log_slice)?;
-    // The `+1` is required: `cc_measurement::log::CcEvents::next()` only
-    // yields an event when `end_of_event < bytes.len()` (strict inequality).
-    // If we sliced to exactly `size`, the buffer would end at the last event
-    // boundary and that final event (the MigTdPolicy measurement) would be
-    // silently dropped by the iterator, breaking `parse_events()` and causing
-    // `check_policy_integrity()` to fail with `PolicyHashMismatch`. The runtime
+    // The `+1` keeps the last event visible to peers built with
+    // `cc_measurement` before td-shim 7fe6a47 (caf8d6c), whose
+    // `CcEvents::next()` yields an event only when
+    // `end_of_event < bytes.len()` (strict inequality). Without it, such a
+    // peer drops the final event (the MigTdPolicy measurement) and
+    // `check_policy_integrity()` fails with `PolicyHashMismatch`. The runtime
     // layout has trailing zeros in the CCEL area, so the extra byte is safe;
-    // clamp to the raw length as a defensive guard.
+    // clamp to the raw length as a defensive guard. See
+    // https://github.com/confidential-containers/td-shim/issues/848.
     event_log_size(raw).map(|size| &raw[..core::cmp::min(size + 1, raw.len())])
 }
 
@@ -332,10 +333,9 @@ mod tests {
 
     fn event_log_with_single_cc_event(event_type: u32, event_data: &[u8]) -> Vec<u8> {
         let mut event_log = event_log_with_single_cc_event_unpadded(event_type, event_data);
-        // CcEvents currently yields only when the parsed event ends before
-        // the remaining buffer ends, matching the runtime event-log layout.
-        // See `last_event_visible_only_with_trailing_padding` below and
-        // https://github.com/confidential-containers/td-shim/issues/848.
+        // Matches the runtime layout: `get_event_log()` keeps one trailing
+        // zero byte for peers on older `cc_measurement`. See
+        // `last_event_visible_with_and_without_trailing_padding` below.
         event_log.push(0);
         event_log
     }
@@ -365,21 +365,13 @@ mod tests {
         assert_eq!(error.to_string(), "Event log out of memory");
     }
 
-    // Regression test for the `+1` workaround in `get_event_log()`.
-    //
-    // The upstream `cc_measurement::log::CcEvents::next()` iterator yields an
-    // event only when `end_of_event < bytes.len()` (strict inequality). A
-    // slice that ends exactly at the last event boundary therefore silently
-    // drops the last event, which in the runtime is typically the tagged
-    // policy event. `get_event_log()` works around this by extending the
-    // returned slice by one byte (the runtime CCEL area is zero-padded).
-    //
-    // If the upstream iterator is fixed (`<` -> `<=`) this test will fail at
-    // the first assertion, signaling that the `+1` workaround – and this
-    // test – can be removed. See
-    // https://github.com/confidential-containers/td-shim/issues/848.
+    // `CcEvents::next()` yields an event that ends exactly at the end of the
+    // slice since td-shim caf8d6c (issue
+    // https://github.com/confidential-containers/td-shim/issues/848).
+    // `get_event_log()` still adds one trailing byte for older peers; the
+    // last event must stay visible both with and without it.
     #[test]
-    fn last_event_visible_only_with_trailing_padding() {
+    fn last_event_visible_with_and_without_trailing_padding() {
         let mut event_data = TAGGED_EVENT_ID_POLICY.to_le_bytes().to_vec();
         // Tagged event payload: u32 tag id, u32 size, then `size` bytes.
         let payload = [0xAA, 0xBB, 0xCC, 0xDD];
@@ -390,10 +382,8 @@ mod tests {
         let map_without_padding =
             parse_events(&unpadded).expect("parse_events should not fail on a valid log");
         assert!(
-            !map_without_padding.contains_key(&EventName::MigTdPolicy),
-            "upstream CcEvents iterator unexpectedly yielded the last event \
-             without trailing padding; the `+1` workaround in get_event_log() \
-             can likely be removed"
+            map_without_padding.contains_key(&EventName::MigTdPolicy),
+            "last event must be visible without trailing padding"
         );
 
         let mut padded = unpadded;
