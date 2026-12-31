@@ -5,7 +5,6 @@
 #![cfg(feature = "vmcall-raw")]
 
 use crate::migration::MigrationResult;
-#[cfg(test)]
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
@@ -17,7 +16,7 @@ use log::{Level, LevelFilter, Metadata, Record, SetLoggerError};
 use raw_cpuid::CpuId;
 use spin::Mutex;
 #[cfg(not(test))]
-use td_payload::mm::shared::{alloc_shared_pages, free_shared_pages};
+use td_payload::mm::shared::SharedMemory;
 #[cfg(not(test))]
 use tdx_tdcall::{td_call, TdcallArgs};
 use zerocopy::{transmute_ref, FromBytes, Immutable, IntoBytes};
@@ -109,6 +108,13 @@ fn loglevel_to_u8(level: Level) -> u8 {
     }
 }
 
+/// A page of the log area that the VMM can read. Unit tests have no shared
+/// memory, so they use a page from the heap.
+#[cfg(not(test))]
+type LogPage = SharedMemory;
+#[cfg(test)]
+type LogPage = Box<[u8; PAGE_SIZE]>;
+
 lazy_static! {
     static ref LOGGING_INFORMATION: LoggingInformation = LoggingInformation {
         num_vcpus: AtomicU32::new(0),
@@ -118,8 +124,8 @@ lazy_static! {
         provisional_logs_enabled: AtomicBool::new(false),
         maxloglevel: AtomicU8::new(0),
     };
-    static ref LOGAREAPTR: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-    static ref PROVISIONAL_LOGAREAPTR: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    static ref LOGAREA: Mutex<Vec<LogPage>> = Mutex::new(Vec::new());
+    static ref PROVISIONAL_LOGAREA: Mutex<Vec<Box<[u8; PAGE_SIZE]>>> = Mutex::new(Vec::new());
 }
 
 pub fn create_logarea() -> Result<()> {
@@ -139,34 +145,21 @@ pub fn create_logarea() -> Result<()> {
 
         num_vcpus = args.r8 as u32;
 
-        let mut logareavector = LOGAREAPTR.lock();
-        let mut provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
+        let mut logareavector = LOGAREA.lock();
+        let mut provisional_logareavector = PROVISIONAL_LOGAREA.lock();
         for index in 0..num_vcpus {
             // Allocate shared 4KB page for VMM memory logs
-            let data_buffer = match unsafe { alloc_shared_pages(1) } {
+            let mut data_buffer = match SharedMemory::new(1) {
                 Some(buffer) => buffer,
                 None => {
                     // Free everything allocated in previous iterations before
                     // bailing out, so a mid-loop allocation failure does not leak
                     // the already-allocated shared and provisional pages.
-                    for buffer_ptr in logareavector.iter() {
-                        unsafe { free_shared_pages(*buffer_ptr, 1) };
-                    }
                     logareavector.clear();
-                    for buffer_ptr in provisional_logareavector.iter() {
-                        unsafe {
-                            let _ =
-                                alloc::boxed::Box::from_raw(*buffer_ptr as *mut [u8; PAGE_SIZE]);
-                        }
-                    }
                     provisional_logareavector.clear();
                     return Err(MigrationResult::OutOfResource);
                 }
             };
-            logareavector.push(data_buffer);
-
-            let data_buffer =
-                unsafe { core::slice::from_raw_parts_mut(data_buffer as *mut u8, PAGE_SIZE) };
 
             let logareabuffheader = LogAreaBufferHeader {
                 signature: LOGAREA_SIGNATURE,
@@ -176,23 +169,22 @@ pub fn create_logarea() -> Result<()> {
                 endoffset: size_of::<LogAreaBufferHeader>() as u64,
             };
             let bytes: &[u8] = logareabuffheader.as_bytes();
-            data_buffer[0..size_of::<LogAreaBufferHeader>()]
+            data_buffer.as_mut_bytes()[0..size_of::<LogAreaBufferHeader>()]
                 .copy_from_slice(&bytes[0..bytes.len()]);
+            logareavector.push(data_buffer);
 
             // Allocate private 4KB page for provisional logging
-            let mut provisional_buffer: alloc::boxed::Box<[u8; PAGE_SIZE]> =
-                alloc::boxed::Box::new([0; PAGE_SIZE]);
+            let mut provisional_buffer: Box<[u8; PAGE_SIZE]> = Box::new([0; PAGE_SIZE]);
             provisional_buffer[0..size_of::<LogAreaBufferHeader>()]
                 .copy_from_slice(&bytes[0..bytes.len()]);
-            let provisional_buffer_ptr = alloc::boxed::Box::into_raw(provisional_buffer) as *mut u8;
-            provisional_logareavector.push(provisional_buffer_ptr as usize);
+            provisional_logareavector.push(provisional_buffer);
         }
     }
     #[cfg(test)]
     {
         num_vcpus = 1;
-        let mut logareavector = LOGAREAPTR.lock();
-        let mut provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
+        let mut logareavector = LOGAREA.lock();
+        let mut provisional_logareavector = PROVISIONAL_LOGAREA.lock();
         let mut databuffer: Box<[u8; PAGE_SIZE]> = Box::new([0; PAGE_SIZE]);
         let logareabuffheader = LogAreaBufferHeader {
             signature: LOGAREA_SIGNATURE,
@@ -203,16 +195,13 @@ pub fn create_logarea() -> Result<()> {
         };
         let bytes: &[u8] = logareabuffheader.as_bytes();
         databuffer[0..size_of::<LogAreaBufferHeader>()].copy_from_slice(&bytes[0..bytes.len()]);
-        let databuffer_ptr = Box::into_raw(databuffer) as *mut u8;
+        logareavector.push(databuffer);
 
-        logareavector.push(databuffer_ptr as usize);
         // Allocate private 4KB page for provisional logging
-        let mut provisional_buffer: alloc::boxed::Box<[u8; PAGE_SIZE]> =
-            alloc::boxed::Box::new([0; PAGE_SIZE]);
+        let mut provisional_buffer: Box<[u8; PAGE_SIZE]> = Box::new([0; PAGE_SIZE]);
         provisional_buffer[0..size_of::<LogAreaBufferHeader>()]
             .copy_from_slice(&bytes[0..bytes.len()]);
-        let provisional_buffer_ptr = alloc::boxed::Box::into_raw(provisional_buffer) as *mut u8;
-        provisional_logareavector.push(provisional_buffer_ptr as usize);
+        provisional_logareavector.push(provisional_buffer);
     }
 
     LOGGING_INFORMATION
@@ -239,13 +228,7 @@ pub fn free_provisional_logarea() {
             .store(false, Ordering::SeqCst);
 
         // Free provisional log buffers
-        let mut provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
-        for buffer_ptr in provisional_logareavector.iter() {
-            unsafe {
-                let _ = alloc::boxed::Box::from_raw(*buffer_ptr as *mut [u8; PAGE_SIZE]);
-            }
-        }
-        provisional_logareavector.clear();
+        PROVISIONAL_LOGAREA.lock().clear();
     }
 }
 
@@ -284,20 +267,14 @@ pub async fn enable_logarea(log_max_level: u8, request_id: u64, data: &mut Vec<u
         #[cfg(not(test))]
         {
             for index in 0..num_vcpus {
-                let logareavector = LOGAREAPTR.lock();
-                let data_buffer = logareavector[index as usize];
-                let data_buffer =
-                    unsafe { core::slice::from_raw_parts_mut(data_buffer as *mut u8, PAGE_SIZE) };
+                let mut logareavector = LOGAREA.lock();
+                let data_buffer = logareavector[index as usize].as_mut_bytes();
 
                 // Copy provisional log buffers to shared log buffers before freeing
                 if provisional_logs_enabled {
-                    let provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
-                    let provisional_buffer = provisional_logareavector[index as usize];
-                    let provisional_buffer = unsafe {
-                        core::slice::from_raw_parts(provisional_buffer as *const u8, PAGE_SIZE)
-                    };
+                    let provisional_logareavector = PROVISIONAL_LOGAREA.lock();
                     // Copy provisional buffer contents to shared buffer
-                    data_buffer.copy_from_slice(provisional_buffer);
+                    data_buffer.copy_from_slice(&provisional_logareavector[index as usize][..]);
                 }
                 let data_buffer_as_u64 = data_buffer.as_ptr() as u64;
                 data.extend_from_slice(&data_buffer_as_u64.to_le_bytes());
@@ -307,22 +284,17 @@ pub async fn enable_logarea(log_max_level: u8, request_id: u64, data: &mut Vec<u
 
         #[cfg(test)]
         {
-            let logareavector = LOGAREAPTR.lock();
+            let mut logareavector = LOGAREA.lock();
             if logareavector.is_empty() {
                 return Err(MigrationResult::OutOfResource);
             }
-            let data_buffer = logareavector[0] as *mut u8;
-            let data_buffer = unsafe { core::slice::from_raw_parts_mut(data_buffer, PAGE_SIZE) };
+            let data_buffer = &mut logareavector[0];
 
             // Copy provisional log buffers to shared log buffers before freeing
             if provisional_logs_enabled {
-                let provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
-                let provisional_buffer = provisional_logareavector[0];
-                let provisional_buffer = unsafe {
-                    core::slice::from_raw_parts(provisional_buffer as *const u8, PAGE_SIZE)
-                };
+                let provisional_logareavector = PROVISIONAL_LOGAREA.lock();
                 // Copy provisional buffer contents to shared buffer
-                data_buffer.copy_from_slice(provisional_buffer);
+                data_buffer.copy_from_slice(&provisional_logareavector[0][..]);
             }
 
             let data_buffer_as_u64 = data_buffer.as_ptr() as u64;
@@ -373,7 +345,6 @@ pub fn entrylog(msg: &Vec<u8>, loglevel: Level, request_id: u64) {
         .load(Ordering::SeqCst);
     let log_max_level: u8 = LOGGING_INFORMATION.maxloglevel.load(Ordering::SeqCst);
     let log_level = loglevel_to_u8(loglevel);
-    let logareavector;
 
     if (logarea_initialized && log_level <= log_max_level)
         || (provisional_logs_enabled && log_level <= loglevel_to_u8(Level::Trace))
@@ -389,14 +360,15 @@ pub fn entrylog(msg: &Vec<u8>, loglevel: Level, request_id: u64) {
             if let Some(feature_info) = cpuid.get_feature_info() {
                 let currvcpuindex: u32 = feature_info.initial_local_apic_id().into();
 
-                if provisional_logs_enabled {
-                    logareavector = PROVISIONAL_LOGAREAPTR.lock();
+                let mut provisional_logareavector;
+                let mut logareavector;
+                let data_buffer: &mut [u8] = if provisional_logs_enabled {
+                    provisional_logareavector = PROVISIONAL_LOGAREA.lock();
+                    &mut provisional_logareavector[currvcpuindex as usize][..]
                 } else {
-                    logareavector = LOGAREAPTR.lock();
-                }
-                let data_buffer = logareavector[currvcpuindex as usize];
-                let data_buffer =
-                    unsafe { core::slice::from_raw_parts_mut(data_buffer as *mut u8, PAGE_SIZE) };
+                    logareavector = LOGAREA.lock();
+                    logareavector[currvcpuindex as usize].as_mut_bytes()
+                };
                 let vcpuindex: u32 = u32::from_le_bytes(data_buffer[16..20].try_into().unwrap());
                 if currvcpuindex == vcpuindex {
                     LOGGING_INFORMATION
@@ -505,17 +477,15 @@ pub fn entrylog(msg: &Vec<u8>, loglevel: Level, request_id: u64) {
         }
         #[cfg(test)]
         {
-            if provisional_logs_enabled {
-                logareavector = PROVISIONAL_LOGAREAPTR.lock();
+            let mut logareavector = if provisional_logs_enabled {
+                PROVISIONAL_LOGAREA.lock()
             } else {
-                logareavector = LOGAREAPTR.lock();
-            }
+                LOGAREA.lock()
+            };
             if logareavector.is_empty() {
                 return;
             }
-            let data_buffer = logareavector[0] as *mut u8;
-            let data_buffer =
-                unsafe { core::slice::from_raw_parts_mut(data_buffer as *mut u8, PAGE_SIZE) };
+            let data_buffer = &mut logareavector[0];
             LOGGING_INFORMATION
                 .logentry_id
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
@@ -706,9 +676,9 @@ pub fn init_vmm_logger() -> core::result::Result<(), SetLoggerError> {
 mod test {
     use super::*;
 
-    /// All logging tests share global state (LOGAREAPTR, LOGGING_INFORMATION, the
+    /// All logging tests share global state (LOGAREA, LOGGING_INFORMATION, the
     /// installed logger). Serialize them to prevent data races where one test
-    /// clears LOGAREAPTR while another test's logger callback reads from it.
+    /// clears LOGAREA while another test's logger callback reads from it.
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
@@ -761,12 +731,8 @@ mod test {
         assert_eq!(u8_to_loglevel(3), Some(Level::Info));
         assert_eq!(u8_to_loglevel(99), None);
 
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer = logareavector[0];
+        let mut logareavector = LOGAREA.lock();
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer as *mut [u8; PAGE_SIZE]);
-        }
         free_provisional_logarea();
     }
 
@@ -816,12 +782,8 @@ mod test {
             );
         }
 
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer = logareavector[0];
+        let mut logareavector = LOGAREA.lock();
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -873,15 +835,12 @@ mod test {
         );
 
         // Validate buffer structure
-        let mut logareavector = PROVISIONAL_LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let mut logareavector = PROVISIONAL_LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let signature = header.signature;
         let vcpuindex = header.vcpuindex;
         let reserved = header.reserved;
@@ -897,7 +856,7 @@ mod test {
         // Check that there's a valid log entry
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let log_entry_id = entry.log_entry_id;
         let mig_request_id = entry.mig_request_id;
         let loglevel = entry.loglevel;
@@ -909,9 +868,6 @@ mod test {
         assert_eq!(length, "Test provisional log\n".len() as u32);
 
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -969,15 +925,12 @@ mod test {
         );
 
         // Validate buffer structure
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let mut logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let signature = header.signature;
         let vcpuindex = header.vcpuindex;
         let reserved = header.reserved;
@@ -993,7 +946,7 @@ mod test {
         // Check that there's a valid log entry
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let log_entry_id = entry.log_entry_id;
         let mig_request_id = entry.mig_request_id;
         let loglevel = entry.loglevel;
@@ -1005,9 +958,6 @@ mod test {
         assert_eq!(length, "Test message\n".len() as u32);
 
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1055,21 +1005,16 @@ mod test {
         assert_eq!(LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst), 1);
 
         {
-            let provisional_logareavector = PROVISIONAL_LOGAREAPTR.lock();
-            let provisional_buffer_ptr = provisional_logareavector[0];
-            let provisional_buffer = unsafe {
-                core::slice::from_raw_parts(provisional_buffer_ptr as *const u8, PAGE_SIZE)
-            };
+            let provisional_logareavector = PROVISIONAL_LOGAREA.lock();
+            let provisional_buffer = &provisional_logareavector[0][..];
 
             let header_bytes = &provisional_buffer[0..size_of::<LogAreaBufferHeader>()];
-            let header: &LogAreaBufferHeader =
-                unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+            let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
             let startoffset = header.startoffset;
 
             let entry_bytes = &provisional_buffer
                 [startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-            let entry: &LogEntryHeader =
-                unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+            let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
             let entry_log_entry_id = entry.log_entry_id;
             let entry_mig_request_id = entry.mig_request_id;
             let entry_loglevel = entry.loglevel;
@@ -1096,21 +1041,17 @@ mod test {
         entrylog(&regular_msg.to_string().into_bytes(), Level::Info, 2);
         assert_eq!(LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst), 2);
 
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let mut logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         let area_header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let area_header: &LogAreaBufferHeader =
-            unsafe { &*(area_header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let area_header = LogAreaBufferHeader::read_from_bytes(area_header_bytes).unwrap();
         let startoffset = area_header.startoffset as usize;
 
         // First entry should be the copied provisional log.
         let first_entry_bytes =
             &data_buffer[startoffset..startoffset + size_of::<LogEntryHeader>()];
-        let first_entry: &LogEntryHeader =
-            unsafe { &*(first_entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let first_entry = LogEntryHeader::read_from_bytes(first_entry_bytes).unwrap();
         let first_entry_log_entry_id = first_entry.log_entry_id;
         let first_entry_mig_request_id = first_entry.mig_request_id;
         let first_entry_loglevel = first_entry.loglevel;
@@ -1131,8 +1072,7 @@ mod test {
         let second_hdr_start = first_msg_end;
         let second_entry_bytes =
             &data_buffer[second_hdr_start..second_hdr_start + size_of::<LogEntryHeader>()];
-        let second_entry: &LogEntryHeader =
-            unsafe { &*(second_entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let second_entry = LogEntryHeader::read_from_bytes(second_entry_bytes).unwrap();
         let second_entry_log_entry_id = second_entry.log_entry_id;
         let second_entry_mig_request_id = second_entry.mig_request_id;
         let second_entry_loglevel = second_entry.loglevel;
@@ -1150,9 +1090,6 @@ mod test {
         );
 
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1189,20 +1126,17 @@ mod test {
         let after_entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let mut logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let startoffset = header.startoffset;
         let endoffset = header.endoffset;
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let length = entry.length;
 
         assert!(startoffset as usize == size_of::<LogAreaBufferHeader>());
@@ -1211,9 +1145,6 @@ mod test {
         assert!(length as usize == max_size);
 
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1251,12 +1182,8 @@ mod test {
         assert!(after_entry_id == 0);
         assert!(before_entry_id == after_entry_id);
 
-        let mut logareavector = LOGAREAPTR.lock();
-        let free_data_buffer = logareavector[0];
+        let mut logareavector = LOGAREA.lock();
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(free_data_buffer as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1295,20 +1222,17 @@ mod test {
         let mut entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let startoffset = header.startoffset;
         let endoffset = header.endoffset;
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let length = entry.length;
 
         assert!(entry_id == 1);
@@ -1325,22 +1249,18 @@ mod test {
         entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let mut logareavector_2 = LOGAREAPTR.lock();
-        let data_buffer_ptr_2 = logareavector_2[0];
-        let data_buffer_2 =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr_2 as *const u8, PAGE_SIZE) };
+        let mut logareavector_2 = LOGAREA.lock();
+        let data_buffer_2 = &logareavector_2[0][..];
 
         // Check buffer header
         // Check buffer header
         let header_bytes_2 = &data_buffer_2[0..size_of::<LogAreaBufferHeader>()];
-        let header_2: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes_2.as_ptr() as *const LogAreaBufferHeader) };
+        let header_2 = LogAreaBufferHeader::read_from_bytes(header_bytes_2).unwrap();
         let startoffset_2 = header_2.startoffset;
         let endoffset_2 = header_2.endoffset;
         let entry_bytes_2 = &data_buffer_2
             [startoffset_2 as usize..startoffset_2 as usize + size_of::<LogEntryHeader>()];
-        let entry_2: &LogEntryHeader =
-            unsafe { &*(entry_bytes_2.as_ptr() as *const LogEntryHeader) };
+        let entry_2 = LogEntryHeader::read_from_bytes(entry_bytes_2).unwrap();
         let length_2 = entry_2.length;
 
         assert!(entry_id == 2);
@@ -1353,9 +1273,6 @@ mod test {
                     + length_2 as usize
         );
         logareavector_2.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr_2 as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1394,20 +1311,17 @@ mod test {
         let mut entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let startoffset = header.startoffset;
         let endoffset = header.endoffset;
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let length = entry.length;
 
         assert!(entry_id == 1);
@@ -1424,21 +1338,17 @@ mod test {
         entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let mut logareavector_2 = LOGAREAPTR.lock();
-        let data_buffer_ptr_2 = logareavector_2[0];
-        let data_buffer_2 =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr_2 as *const u8, PAGE_SIZE) };
+        let mut logareavector_2 = LOGAREA.lock();
+        let data_buffer_2 = &logareavector_2[0][..];
 
         // Check buffer header
         let header_bytes_2 = &data_buffer_2[0..size_of::<LogAreaBufferHeader>()];
-        let header_2: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes_2.as_ptr() as *const LogAreaBufferHeader) };
+        let header_2 = LogAreaBufferHeader::read_from_bytes(header_bytes_2).unwrap();
         let startoffset_2 = header_2.startoffset;
         let endoffset_2 = header_2.endoffset;
         let entry_bytes_2 = &data_buffer_2
             [startoffset_2 as usize..startoffset_2 as usize + size_of::<LogEntryHeader>()];
-        let entry_2: &LogEntryHeader =
-            unsafe { &*(entry_bytes_2.as_ptr() as *const LogEntryHeader) };
+        let entry_2 = LogEntryHeader::read_from_bytes(entry_bytes_2).unwrap();
         let length_2 = entry_2.length;
 
         assert!(entry_id == 2);
@@ -1451,9 +1361,6 @@ mod test {
                     + length_2 as usize
         );
         logareavector_2.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr_2 as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1492,20 +1399,17 @@ mod test {
         let mut entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let startoffset = header.startoffset;
         let endoffset = header.endoffset;
         let entry_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let entry: &LogEntryHeader = unsafe { &*(entry_bytes.as_ptr() as *const LogEntryHeader) };
+        let entry = LogEntryHeader::read_from_bytes(entry_bytes).unwrap();
         let length = entry.length;
 
         assert!(entry_id == 1);
@@ -1522,21 +1426,17 @@ mod test {
         entry_id = LOGGING_INFORMATION.logentry_id.load(Ordering::SeqCst);
 
         // Validate buffer structure
-        let mut logareavector_2 = LOGAREAPTR.lock();
-        let data_buffer_ptr_2 = logareavector_2[0];
-        let data_buffer_2 =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr_2 as *const u8, PAGE_SIZE) };
+        let mut logareavector_2 = LOGAREA.lock();
+        let data_buffer_2 = &logareavector_2[0][..];
 
         // Check buffer header
         let header_bytes_2 = &data_buffer_2[0..size_of::<LogAreaBufferHeader>()];
-        let header_2: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes_2.as_ptr() as *const LogAreaBufferHeader) };
+        let header_2 = LogAreaBufferHeader::read_from_bytes(header_bytes_2).unwrap();
         let startoffset_2 = header_2.startoffset;
         let endoffset_2 = header_2.endoffset;
         let entry_bytes_2 = &data_buffer_2
             [startoffset_2 as usize..startoffset_2 as usize + size_of::<LogEntryHeader>()];
-        let entry_2: &LogEntryHeader =
-            unsafe { &*(entry_bytes_2.as_ptr() as *const LogEntryHeader) };
+        let entry_2 = LogEntryHeader::read_from_bytes(entry_bytes_2).unwrap();
         let length_2 = entry_2.length;
 
         assert!(entry_id == 2);
@@ -1549,9 +1449,6 @@ mod test {
                     + length_2 as usize
         );
         logareavector_2.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr_2 as *mut [u8; PAGE_SIZE]);
-        }
     }
 
     #[tokio::test]
@@ -1593,15 +1490,12 @@ mod test {
         log::info!(migration_request_id = 12345; "Test message 2");
 
         // Validate buffer structure
-        let mut logareavector = LOGAREAPTR.lock();
-        let data_buffer_ptr = logareavector[0];
-        let data_buffer =
-            unsafe { core::slice::from_raw_parts(data_buffer_ptr as *const u8, PAGE_SIZE) };
+        let mut logareavector = LOGAREA.lock();
+        let data_buffer = &logareavector[0][..];
 
         // Check buffer header
         let header_bytes = &data_buffer[0..size_of::<LogAreaBufferHeader>()];
-        let header: &LogAreaBufferHeader =
-            unsafe { &*(header_bytes.as_ptr() as *const LogAreaBufferHeader) };
+        let header = LogAreaBufferHeader::read_from_bytes(header_bytes).unwrap();
         let signature = header.signature;
         let vcpuindex = header.vcpuindex;
         let reserved = header.reserved;
@@ -1617,7 +1511,7 @@ mod test {
         // Check that there's a valid log entry
         let header_bytes =
             &data_buffer[startoffset as usize..startoffset as usize + size_of::<LogEntryHeader>()];
-        let header: &LogEntryHeader = unsafe { &*(header_bytes.as_ptr() as *const LogEntryHeader) };
+        let header = LogEntryHeader::read_from_bytes(header_bytes).unwrap();
         let log_entry_id = header.log_entry_id;
         let mig_request_id = header.mig_request_id;
         let loglevel = header.loglevel;
@@ -1639,8 +1533,7 @@ mod test {
         // Check second log entry
         let header_bytes_2 = &data_buffer
             [first_entry_message_end..first_entry_message_end + size_of::<LogEntryHeader>()];
-        let header_2: &LogEntryHeader =
-            unsafe { &*(header_bytes_2.as_ptr() as *const LogEntryHeader) };
+        let header_2 = LogEntryHeader::read_from_bytes(header_bytes_2).unwrap();
         let log_entry_id_2 = header_2.log_entry_id;
         let mig_request_id_2 = header_2.mig_request_id;
         let loglevel_2 = header_2.loglevel;
@@ -1660,8 +1553,5 @@ mod test {
         );
 
         logareavector.clear();
-        unsafe {
-            let _ = Box::from_raw(data_buffer_ptr as *mut [u8; PAGE_SIZE]);
-        }
     }
 }
