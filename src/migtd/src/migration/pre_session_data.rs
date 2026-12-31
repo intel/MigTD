@@ -5,6 +5,7 @@
 use super::MigrationResult;
 use alloc::{vec, vec::Vec};
 use async_io::{AsyncRead, AsyncWrite};
+use zerocopy::{Immutable, IntoBytes};
 
 type Result<T> = core::result::Result<T, MigrationResult>;
 
@@ -24,6 +25,7 @@ impl<T, E: core::fmt::Debug> LogErr<T, E> for core::result::Result<T, E> {
 }
 
 #[repr(C)]
+#[derive(IntoBytes, Immutable)]
 struct PreSessionMessage {
     pub r#type: u8,
     pub reserved: [u8; 3],
@@ -34,10 +36,6 @@ impl PreSessionMessage {
     const PRE_SESSION_DATA_TYPE: u8 = 1;
     const START_SESSION_TYPE: u8 = 2;
     const HELLO_PACKET_TYPE: u8 = 0xff;
-
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
-    }
 
     pub fn read_from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < size_of::<Self>() {
@@ -57,6 +55,7 @@ impl PreSessionMessage {
 }
 
 #[repr(C)]
+#[derive(IntoBytes, Immutable)]
 pub(super) struct HelloPacketPayload {
     magic_word: [u8; 4],
     lowest_supported_version: u16,
@@ -76,10 +75,6 @@ impl HelloPacketPayload {
             lowest_supported_version: Self::LOWEST_VERSION,
             highest_supported_version: Self::HIGHEST_VERSION,
         }
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
     }
 
     pub fn read_from_bytes(bytes: &[u8]) -> Option<Self> {

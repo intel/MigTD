@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
 use alloc::vec::Vec;
-use core::mem::MaybeUninit;
 use crypto::{hash::digest_sha384, SHA384_DIGEST_SIZE};
 use tdx_tdcall::tdx::{tdcall_servtd_rd, tdcall_vm_write};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::migration::MigrationResult;
 
@@ -65,7 +65,7 @@ const fn servtd_attr_from_json(json: &str) -> u64 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
 pub struct ServtdExt {
     pub init_servtd_info_hash: [u8; 48],
     pub init_attr: [u8; 8],
@@ -81,24 +81,12 @@ pub struct ServtdExt {
 
 impl ServtdExt {
     pub fn read_from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < size_of::<ServtdExt>() {
-            return None;
-        }
-
-        let mut uninit = MaybeUninit::<ServtdExt>::uninit();
-        // SAFETY: `MaybeUninit<T>` has same memory layout with T.
-        Some(unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                uninit.as_mut_ptr() as *mut u8,
-                core::mem::size_of::<ServtdExt>(),
-            );
-            uninit.assume_init()
-        })
+        let (servtd_ext, _) = Self::read_from_prefix(bytes).ok()?;
+        Some(servtd_ext)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const _ as *const u8, size_of::<Self>()) }
+        IntoBytes::as_bytes(self)
     }
 
     pub fn calculate_approved_servtd_ext_hash(mut self) -> Result<Vec<u8>, MigrationResult> {
