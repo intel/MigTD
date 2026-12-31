@@ -5,7 +5,6 @@
 #[cfg(feature = "policy_v2")]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::mem::MaybeUninit;
 use core::time::Duration;
 #[cfg(not(feature = "spdm_attestation"))]
 use crypto::tls::SecureChannel;
@@ -64,20 +63,8 @@ pub struct RebindingToken {
 
 impl RebindingToken {
     pub fn read_from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < size_of::<Self>() {
-            return None;
-        }
-
-        let mut uinit: MaybeUninit<Self> = MaybeUninit::uninit();
-        // Safety: MaybeUninit<RebindingToken> has same layout with RebindingToken
-        Some(unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                uinit.as_mut_ptr() as *mut u8,
-                size_of::<Self>(),
-            );
-            uinit.assume_init()
-        })
+        let token = bytes.first_chunk()?;
+        Some(Self { token: *token })
     }
 
     pub fn token(&self) -> &[u8] {
@@ -85,7 +72,7 @@ impl RebindingToken {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const _ as *const u8, size_of::<Self>()) }
+        &self.token
     }
 }
 

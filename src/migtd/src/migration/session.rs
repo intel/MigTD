@@ -33,7 +33,7 @@ use tdx_tdcall::{
 };
 #[cfg(feature = "vmcall-raw")]
 use tdx_tdcall::{tdreport::TdxReport, tdreport::TD_REPORT_ADDITIONAL_DATA_SIZE};
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 type Result<T> = core::result::Result<T, MigrationResult>;
 
 use super::{data::*, *};
@@ -106,7 +106,7 @@ lazy_static! {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, FromBytes, IntoBytes, Immutable)]
 pub struct ExchangeInformation {
     pub key: MigrationSessionKey,
     pub min_ver: u16,
@@ -123,17 +123,6 @@ impl ExchangeInformation {
         }
 
         Ok(())
-    }
-}
-
-#[cfg(not(feature = "spdm_attestation"))]
-impl ExchangeInformation {
-    fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
-    }
-
-    fn as_bytes_mut(&mut self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self as *mut Self as *mut u8, size_of::<Self>()) }
     }
 }
 
@@ -837,7 +826,7 @@ async fn migration_src_exchange_msk(
     })?;
     let size = with_timeout(
         TLS_TIMEOUT,
-        ratls_client.read(remote_information.as_bytes_mut()),
+        ratls_client.read(remote_information.as_mut_bytes()),
     )
     .await
     .map_err(|e| {
@@ -905,7 +894,7 @@ async fn migration_dst_exchange_msk(
     })?;
     let size = with_timeout(
         TLS_TIMEOUT,
-        ratls_server.read(remote_information.as_bytes_mut()),
+        ratls_server.read(remote_information.as_mut_bytes()),
     )
     .await
     .map_err(|e| {
@@ -1422,6 +1411,7 @@ mod test {
     #[cfg(feature = "vmcall-raw")]
     use super::{get_tdreport_reportdata, HOST_REQUESTED_REPORTDATA};
     use super::{DataStatusOperation, ExchangeInformation};
+    use zerocopy::IntoBytes;
 
     #[test]
     fn test_exchange_information_validate_rejects_non_zero_reserved() {
@@ -1516,7 +1506,6 @@ mod test {
     // padding that the serializer copied to the peer uninitialized; they are
     // now a zero-initialized `reserved` field, so the wire form is fully
     // defined with no leaked bytes.
-    #[cfg(not(feature = "spdm_attestation"))]
     #[test]
     fn exchange_information_serializes_without_uninitialized_padding() {
         assert_eq!(core::mem::size_of::<ExchangeInformation>(), 40);

@@ -6,7 +6,7 @@ use super::*;
 #[cfg(feature = "vmcall-raw")]
 use bitfield_struct::bitfield;
 use core::convert::TryInto;
-use core::{mem::size_of, slice::from_raw_parts, slice::from_raw_parts_mut};
+use core::mem::size_of;
 use r_efi::efi::Guid;
 #[cfg(not(feature = "vmcall-raw"))]
 use td_shim_interface::td_uefi_pi::{
@@ -65,31 +65,21 @@ impl<'a> VmcallServiceCommand<'a> {
 }
 
 #[repr(C, packed)]
+#[derive(IntoBytes, Immutable)]
 pub struct ServiceMigWaitForReqCommand {
     pub version: u8,
     pub command: u8,
     pub reserved: [u8; 2],
 }
 
-impl ServiceMigWaitForReqCommand {
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
-    }
-}
-
 #[repr(C, packed)]
+#[derive(IntoBytes, Immutable)]
 pub struct ServiceMigReportStatusCommand {
     pub version: u8,
     pub command: u8,
     pub operation: u8,
     pub status: u8,
     pub mig_request_id: u64,
-}
-
-impl ServiceMigReportStatusCommand {
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
-    }
 }
 
 pub struct VmcallServiceResponse<'a> {
@@ -205,7 +195,8 @@ pub struct ServiceMigReportStatusResponse {
     pub reserved: [u8; 2],
 }
 
-#[derive(Zeroize, ZeroizeOnDrop)]
+#[repr(C)]
+#[derive(FromBytes, IntoBytes, Immutable, Zeroize, ZeroizeOnDrop)]
 pub struct MigrationSessionKey {
     pub fields: [u64; 4],
 }
@@ -213,14 +204,6 @@ pub struct MigrationSessionKey {
 impl MigrationSessionKey {
     pub fn new() -> Self {
         Self { fields: [0u64; 4] }
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
-    }
-
-    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        unsafe { from_raw_parts_mut(self as *mut Self as *mut u8, size_of::<Self>()) }
     }
 }
 
