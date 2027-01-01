@@ -46,7 +46,7 @@ fn main() {
     assert!(status.success(), "failed to build servtd_attest: {status}");
 
     let search_dir = format!(
-        "{}/external/dcap_source/QuoteGeneration/quote_wrapper/servtd_attest/linux",
+        "{}/external/dcap_source/QuoteVerification/servtd/lib/linux",
         &lib_path
     );
 

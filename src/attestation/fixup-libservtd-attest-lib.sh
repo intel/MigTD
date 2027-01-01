@@ -13,7 +13,7 @@
 ##
 ##==============================================================================
 
-targets="../../deps/linux-sgx/external/dcap_source/QuoteGeneration/quote_wrapper/servtd_attest/linux/libservtd_attest.a"
+targets="../../deps/linux-sgx/external/dcap_source/QuoteVerification/servtd/lib/linux/libservtd_attest.a"
 
 ##==============================================================================
 ##
