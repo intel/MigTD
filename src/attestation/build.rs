@@ -3,7 +3,47 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
 use std::env;
+use std::path::Path;
 use std::process::Command;
+
+fn prepare_attestation_sources(lib_path: &Path) {
+    if lib_path.join(".git").exists() {
+        let status = Command::new("make")
+            .arg("-C")
+            .arg(lib_path)
+            .arg("servtd_attest_preparation")
+            .status()
+            .expect("failed to run make servtd_attest_preparation for attestation library!");
+        assert!(
+            status.success(),
+            "failed to build servtd_attest_preparation: {status}"
+        );
+        return;
+    }
+
+    // A source export has populated submodules but no Git metadata. Run the
+    // rest of linux-sgx's servtd_attest_preparation without its git submodule
+    // updates.
+    let status = Command::new("make")
+        .arg("-C")
+        .arg(lib_path.join("sdk"))
+        .args(["servtd_attest_preparation", "OFFLINE_BUILD=1"])
+        .status()
+        .expect("failed to prepare attestation SDK source export");
+    assert!(
+        status.success(),
+        "failed to prepare attestation SDK: {status}"
+    );
+    let status = Command::new("bash")
+        .args([
+            "external/dcap_source/QuoteVerification/prepare_sgxssl.sh",
+            "nobuild",
+        ])
+        .current_dir(lib_path)
+        .status()
+        .expect("failed to run prepare_sgxssl.sh");
+    assert!(status.success(), "prepare_sgxssl.sh failed: {status}");
+}
 
 fn main() {
     // Skip the compilation of attestation library when the remote attestation is not enabled or
@@ -28,15 +68,7 @@ fn main() {
         .display()
         .to_string();
 
-    // make servtd_attest_preparation
-    let status = Command::new("make")
-        .args(["-C", &lib_path, "servtd_attest_preparation"])
-        .status()
-        .expect("failed to run make servtd_attest_preparation for attestation library!");
-    assert!(
-        status.success(),
-        "failed to build servtd_attest_preparation: {status}"
-    );
+    prepare_attestation_sources(Path::new(&lib_path));
 
     // make servtd_attest
     let status = Command::new("make")
